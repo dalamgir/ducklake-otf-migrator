@@ -36,6 +36,9 @@ arrow-schema = "58.4"
 # S4 (deletes): parquet/arrow 58.4 to match S1's choice (iceberg 0.11's `parquet = "^58.4"`);
 # crc32fast for Iceberg/Delta DV checksums (CRC-32 ISO-HDLC, as iceberg-rust uses).
 crc32fast = "1.5"
+# S3 (Iceberg reader): spec types only; bytes are fetched through dlm-storage.
+iceberg = { version = "0.11", default-features = false }
+flate2 = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
