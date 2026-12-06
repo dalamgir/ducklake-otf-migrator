@@ -90,6 +90,11 @@ pub struct SourceTable {
     /// Refs: main, other branches, tags.
     pub refs: Vec<SourceRef>,
     pub properties: BTreeMap<String, String>,
+    /// Name map for data files that turn out to have no Parquet field ids
+    /// (Iceberg `schema.name-mapping.default`). The reader marks such files
+    /// `FieldIds`; the planner switches them to this map when the footer
+    /// shows no field ids.
+    pub fallback_name_map: Option<NameMap>,
     /// What parts of this table can't be migrated metadata-only, and why.
     pub blockers: Vec<Blocker>,
     /// Snapshots or versions the reader saw but dropped (unreachable from any
@@ -322,6 +327,17 @@ pub enum DeleteChange {
         target: ObjectUrl,
         source: PositionSource,
         cardinality: u64,
+    },
+    /// An Iceberg v2 position-delete file whose targets aren't resolved yet.
+    /// It may name many data files; `dlm-deletes` splits it into one
+    /// `Positions` per target before planning. `referenced_data_file` is set
+    /// when the manifest says it targets exactly one file.
+    PositionFile {
+        file: ObjectUrl,
+        file_size: u64,
+        record_count: u64,
+        sequence_number: i64,
+        referenced_data_file: Option<ObjectUrl>,
     },
     /// Iceberg equality delete file.
     Equality {

@@ -233,3 +233,19 @@ impl MigrationPlan {
             .sum()
     }
 }
+
+/// What the target catalog holds now, read by the writer before planning so
+/// the planner can enforce `CatalogCaps` on the catalog after the migration.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CatalogUsage {
+    pub spec: Option<SpecVersion>,
+    pub snapshots: u64,
+    pub data_file_rows: u64,
+    pub table_column_stats_rows: u64,
+    /// Live files per existing table, keyed by `schema.table`.
+    pub live_files_per_table: BTreeMap<String, u64>,
+    /// True when the six M0 secondary indexes exist.
+    pub has_catalog_indexes: bool,
+    /// Existing `schema.table` names, so the planner can refuse collisions.
+    pub existing_tables: Vec<String>,
+}
