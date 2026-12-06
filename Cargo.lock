@@ -1632,7 +1632,13 @@ dependencies = [
 name = "dlm-validate"
 version = "0.0.1"
 dependencies = [
+ "dlm-deletes",
+ "dlm-ducklake",
  "dlm-model",
+ "dlm-parquet",
+ "dlm-planner",
+ "dlm-source-delta",
+ "dlm-source-iceberg",
  "dlm-storage",
  "futures-util",
  "roaring 0.10.12",

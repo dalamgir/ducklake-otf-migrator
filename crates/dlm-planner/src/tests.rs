@@ -2,7 +2,9 @@
 
 use crate::test_support::*;
 use crate::*;
+use dlm_model::ids::TimestampMicros;
 use dlm_model::plan::MigrationPlan;
+use dlm_model::reader::HistoryPolicy;
 use dlm_model::schema::{DataType, Field};
 use dlm_model::table::*;
 use dlm_model::value::Value;
@@ -552,14 +554,275 @@ fn stats_disagreement_warns_with_file_name() {
     );
 }
 
-#[test]
-fn non_latest_policy_is_unsupported_in_m1() {
+fn hist_commit(id: &str, millis: i64, schema: i64, files: Vec<DataFile>) -> Commit {
+    let mut c = latest_commit(files, vec![]);
+    c.source_id = id.into();
+    c.committed_at = TimestampMicros::from_millis(millis);
+    c.schema = dlm_model::schema::SchemaId(schema);
+    c.operation = OpKind::Append;
+    c
+}
+
+/// `h`: base (f0), +f1 under schema 1 (adds `extra`), delete f0{0}, then
+/// f0 replaced by f2 under schema 2 (drops `name`, renames `extra`).
+fn history_table(name: &str, t0: i64) -> SourceTable {
+    let mut t = simple_table(name);
+    let root = format!("s3://b/wh/{name}/data");
+    let f = |i: usize| data_file(&format!("{root}/f{i}.parquet"), 10);
+    t.schemas.insert(
+        dlm_model::schema::SchemaId(1),
+        schema(
+            1,
+            vec![
+                Field::new(1, "id", DataType::Int64, false),
+                Field::new(2, "name", DataType::String, true),
+                Field::new(3, "extra", DataType::Int32, true),
+            ],
+        ),
+    );
+    t.schemas.insert(
+        dlm_model::schema::SchemaId(2),
+        schema(
+            2,
+            vec![
+                Field::new(1, "id", DataType::Int64, false),
+                Field::new(3, "extra2", DataType::Int64, true),
+            ],
+        ),
+    );
+    t.current_schema = dlm_model::schema::SchemaId(2);
+    let c0 = hist_commit("100", t0, 0, vec![f(0)]);
+    let c1 = hist_commit("101", t0 + 1000, 1, vec![f(1)]);
+    let mut c2 = hist_commit("102", t0 + 2000, 1, vec![]);
+    c2.operation = OpKind::Delete;
+    c2.deletes.push(DeleteChange::Positions {
+        target: f(0).key,
+        source: PositionSource::Materialized(PositionSet([0u64].into_iter().collect())),
+        cardinality: 1,
+    });
+    let mut c3 = hist_commit("103", t0 + 3000, 2, vec![f(2)]);
+    c3.files_removed.push(f(0).key);
+    t.commits = vec![c0, c1, c2, c3];
+    t.refs = vec![
+        SourceRef {
+            name: "main".into(),
+            kind: RefKind::Main,
+            source_id: "103".into(),
+            max_ref_age_ms: None,
+        },
+        SourceRef {
+            name: "v1".into(),
+            kind: RefKind::Tag,
+            source_id: "101".into(),
+            max_ref_age_ms: None,
+        },
+        SourceRef {
+            name: "dev".into(),
+            kind: RefKind::Branch,
+            source_id: "999".into(),
+            max_ref_age_ms: None,
+        },
+    ];
+    t
+}
+
+fn history_opts(p: HistoryPolicy) -> PlannerOptions {
     let mut o = opts();
-    o.history = dlm_model::reader::HistoryPolicy::Full;
+    o.history = p;
+    o
+}
+
+#[test]
+fn full_history_replays_commits_with_schema_changes_and_cumulative_deletes() {
+    let o = history_opts(HistoryPolicy::Full);
+    let p = plan(
+        vec![input(history_table("h", 1_700_000_000_000), "s", "h")],
+        &features(),
+        &usage(),
+        &o,
+    )
+    .unwrap();
+    assert_eq!(p.tables[0].route, Route::MetadataOnly, "{:?}", p.tables[0].route);
+    assert_eq!(p.snapshots.len(), 4);
+    let ch: Vec<&TableChange> = p.snapshots.iter().map(|s| &s.changes[0]).collect();
+    assert!(ch[0].create_table);
+    let names = |c: &TableChange| {
+        c.columns
+            .as_ref()
+            .map(|cols| cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(names(ch[0]), Some(vec!["id".into(), "name".into()]));
+    assert_eq!(names(ch[1]), Some(vec!["id".into(), "name".into(), "extra".into()]));
+    assert_eq!(names(ch[2]), None, "same schema: no column change");
+    assert_eq!(names(ch[3]), Some(vec!["id".into(), "extra2".into()]));
+    assert_eq!(ch[2].deletes.len(), 1);
+    assert_eq!(ch[3].files_ended.len(), 1);
+    assert_eq!(ch[3].files_added.len(), 1);
+    // Source times and ids.
+    assert_eq!(
+        p.snapshots[1].committed_at,
+        TimestampMicros::from_millis(1_700_000_001_000)
+    );
+    let e = &p.snapshots[3].extra_info;
+    assert_eq!(e["source_id"], "103");
+    assert_eq!(e["policy"], "full");
+    assert_eq!(p.snapshots[0].extra_info["base_state"], true);
+    assert_eq!(p.snapshots[1].extra_info["refs"], serde_json::json!(["v1"]));
+    // Refs: both non-main refs reported, all kept on the table.
+    assert_eq!(p.tables[0].refs.len(), 3);
+    assert_eq!(p.report.dropped_refs.len(), 2);
+    assert!(
+        p.report.dropped_refs[1].2.contains("not migrated"),
+        "{:?}",
+        p.report.dropped_refs
+    );
+    assert_eq!(p.tables[0].source_watermark.as_deref(), Some("103"));
+    // Dropped column `name` (2) is reserved; renamed `extra` (3) is live.
+    assert_eq!(
+        p.tables[0]
+            .reserved_columns
+            .iter()
+            .map(|c| c.column_id)
+            .collect::<Vec<_>>(),
+        vec![2]
+    );
+    // Files of later commits need footers too.
+    assert_eq!(footer_files(&history_table("h", 0)).len(), 3);
+}
+
+#[test]
+fn two_tables_merge_by_time_and_same_millisecond_stays_separate() {
+    let o = history_opts(HistoryPolicy::Full);
+    let a = history_table("a", 1_700_000_000_000);
+    let b = history_table("b", 1_700_000_000_500);
+    let mut c = history_table("c", 1_700_000_000_000);
+    c.commits.truncate(1);
+    // c's current schema (2) differs from its only commit's (0): a
+    // schema-only change follows at the same time.
+    let p = plan(
+        vec![input(b, "s", "b"), input(a, "s", "a"), input(c, "s", "c")],
+        &features(),
+        &usage(),
+        &o,
+    )
+    .unwrap();
+    let order: Vec<(String, String)> = p
+        .snapshots
+        .iter()
+        .map(|s| {
+            (
+                p.tables[s.changes[0].table.0 as usize].target_table.clone(),
+                s.changes[0].source_id.clone(),
+            )
+        })
+        .collect();
+    let want: Vec<(String, String)> = [
+        ("a", "100"),
+        ("c", "100"),
+        ("c", "100"),
+        ("b", "100"),
+        ("a", "101"),
+        ("b", "101"),
+        ("a", "102"),
+        ("b", "102"),
+        ("a", "103"),
+        ("b", "103"),
+    ]
+    .iter()
+    .map(|(t, s)| (t.to_string(), s.to_string()))
+    .collect();
+    assert_eq!(order, want);
+}
+
+#[test]
+fn squash_and_last_policies() {
+    // Hourly squash: all four commits fall in one hour.
+    let o = history_opts(HistoryPolicy::Squash(3_600_000_000));
+    let p = plan(
+        vec![input(history_table("h", 1_700_000_000_000), "s", "h")],
+        &features(),
+        &usage(),
+        &o,
+    )
+    .unwrap();
+    assert_eq!(p.snapshots.len(), 1);
+    let c = &p.snapshots[0].changes[0];
+    assert_eq!(c.files_added.len(), 2, "f1 and f2; f0 came and went");
+    assert!(c.deletes.is_empty());
+    assert_eq!(
+        p.snapshots[0].extra_info["source_ids"],
+        serde_json::json!(["100", "101", "102", "103"])
+    );
+    assert_eq!(p.snapshots[0].extra_info["policy"], "squash:1h");
+    // last:2 folds the first three commits into the base.
+    let o = history_opts(HistoryPolicy::Last(2));
+    let p = plan(
+        vec![input(history_table("h", 1_700_000_000_000), "s", "h")],
+        &features(),
+        &usage(),
+        &o,
+    )
+    .unwrap();
+    assert_eq!(p.snapshots.len(), 2);
+    assert_eq!(p.snapshots[0].changes[0].files_added.len(), 2);
+    assert_eq!(p.snapshots[0].changes[0].deletes.len(), 1);
+    assert_eq!(p.snapshots[0].changes[0].source_id, "102");
+    // A zero interval is refused.
+    let o = history_opts(HistoryPolicy::Squash(0));
     assert!(matches!(
         plan(vec![], &features(), &usage(), &o),
-        Err(DlmError::Unsupported(_))
+        Err(DlmError::Config(_))
     ));
+}
+
+#[test]
+fn history_snapshots_count_against_the_cap() {
+    let mut o = history_opts(HistoryPolicy::Full);
+    o.caps.max_snapshots = 3;
+    let e = plan(
+        vec![input(history_table("h", 1_700_000_000_000), "s", "h")],
+        &features(),
+        &usage(),
+        &o,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("max_snapshots: 0 existing + 4 planned = 4 > cap 3"), "{e}");
+}
+
+#[test]
+fn missing_num_records_take_the_footer_row_count() {
+    let mut t = table_with_files("d", 2);
+    let inp = input(t.clone(), "s", "d");
+    for f in &mut t.commits[0].files_added {
+        f.record_count = 0;
+    }
+    // Without the reader's marker a mismatch still refuses.
+    let p = run(vec![PlannerInput {
+        table: t.clone(),
+        ..inp.clone()
+    }]);
+    assert!(matches!(&p.tables[0].route, Route::Refuse(r) if r.contains("footer has 10 rows")));
+    t.commits[0]
+        .summary
+        .insert("dlm.files_missing_num_records".into(), "2".into());
+    let p = run(vec![PlannerInput { table: t, ..inp }]);
+    assert_eq!(p.tables[0].route, Route::MetadataOnly, "{:?}", p.tables[0].route);
+    assert_eq!(p.snapshots[0].changes[0].files_added[0].file.record_count, 10);
+}
+
+#[test]
+fn latest_reports_non_main_refs() {
+    let mut t = simple_table("r");
+    t.refs.push(SourceRef {
+        name: "audit".into(),
+        kind: RefKind::Tag,
+        source_id: "8000".into(),
+        max_ref_age_ms: Some(5),
+    });
+    let p = run(vec![input(t, "s", "r")]);
+    assert_eq!(p.report.dropped_refs.len(), 1);
+    assert_eq!(p.snapshots[0].extra_info["refs"], serde_json::json!(["audit"]));
 }
 
 #[test]

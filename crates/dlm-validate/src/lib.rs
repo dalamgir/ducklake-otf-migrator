@@ -8,7 +8,8 @@
 //!    catalog database through a small local connector, never the writer's code).
 //! 3. [`tier3::check_parity`]: DuckLake vs an independent reader through the
 //!    DuckDB CLI.
-//! 4. [`tier4::check_time_travel`]: milestone 3; hook only.
+//! 4. [`tier4::check_time_travel`]: tier 3 at sampled historical snapshots
+//!    (`AT (VERSION => n)` vs the source as of the mapped source id).
 //!
 //! Results go into a [`report::ValidationReport`] (JSON for `dlm.validation`,
 //! Markdown for people).
@@ -25,3 +26,4 @@ pub use report::{Check, TableReport, Tier, TierReport, TierStatus, ValidationRep
 pub use tier1::{Tier1Options, check_plan};
 pub use tier2::{TableExpectation, Tier2Options, check_catalog};
 pub use tier3::{LakeTarget, ParityConfig, Partitioning, SourceReader, check_parity};
+pub use tier4::{MigratedSnapshot, TimeTravelPoint, check_time_travel, migrated_snapshots, sample_snapshots};

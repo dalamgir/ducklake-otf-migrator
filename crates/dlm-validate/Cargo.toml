@@ -27,3 +27,11 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+# History gate tests (stream W2-history): the whole read -> plan -> apply ->
+# validate pipeline on the Spark fixtures.
+dlm-deletes = { path = "../dlm-deletes" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-parquet = { path = "../dlm-parquet" }
+dlm-planner = { path = "../dlm-planner" }
+dlm-source-delta = { path = "../dlm-source-delta" }
+dlm-source-iceberg = { path = "../dlm-source-iceberg" }

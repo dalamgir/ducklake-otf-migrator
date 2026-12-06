@@ -162,6 +162,7 @@ pub async fn apply(
         }
     }
     let first_ordinal = first_ordinal_per_table(plan);
+    let columns_before = columns_before_changes(plan);
     let committed = committed_ordinals(conn.backend.as_mut(), plan.plan_id).await?;
 
     for snap in &plan.snapshots {
@@ -174,7 +175,12 @@ pub async fn apply(
         // 2-4. The transaction, retried on snapshot-id conflicts.
         let mut attempt = 0;
         loop {
-            match commit_snapshot(conn, plan, snap, &written, &first_ordinal, opts, &mut report).await? {
+            let ctx = SnapshotCtx {
+                written: &written,
+                first_ordinal: &first_ordinal,
+                columns_before: &columns_before,
+            };
+            match commit_snapshot(conn, plan, snap, &ctx, opts, &mut report).await? {
                 Attempt::Committed(c) => {
                     report.committed.push(c);
                     break;
@@ -198,6 +204,34 @@ pub async fn apply(
         }
     }
     Ok(report)
+}
+
+/// Per (ordinal, change index): the table's live column tree before that
+/// change, following `TableChange::columns` through the plan (a create
+/// change without columns starts from `TablePlan::columns`).
+type ColumnsBefore<'a> = HashMap<(u64, usize), &'a [PlannedColumn]>;
+
+fn columns_before_changes(plan: &MigrationPlan) -> ColumnsBefore<'_> {
+    let mut live: HashMap<TableKey, &[PlannedColumn]> = HashMap::new();
+    let mut out = HashMap::new();
+    for s in &plan.snapshots {
+        for (ci, c) in s.changes.iter().enumerate() {
+            let tp = plan.table(c.table);
+            let before = *live.entry(c.table).or_insert(tp.columns.as_slice());
+            out.insert((s.ordinal, ci), before);
+            if let Some(cols) = &c.columns {
+                live.insert(c.table, cols.as_slice());
+            }
+        }
+    }
+    out
+}
+
+/// What `commit_snapshot` needs besides the plan and the snapshot.
+struct SnapshotCtx<'a> {
+    written: &'a WrittenDeletes,
+    first_ordinal: &'a HashMap<TableKey, u64>,
+    columns_before: &'a ColumnsBefore<'a>,
 }
 
 fn first_ordinal_per_table(plan: &MigrationPlan) -> HashMap<TableKey, u64> {
@@ -243,6 +277,20 @@ fn validate_plan(plan: &MigrationPlan) -> Result<()> {
                 .tables
                 .get(c.table.0 as usize)
                 .ok_or_else(|| DlmError::Invariant(format!("change references unknown table key {}", c.table.0)))?;
+            if let Some(cols) = &c.columns {
+                let mut ids = HashSet::new();
+                for col in all_columns(cols) {
+                    if !ids.insert(col.column_id) {
+                        return Err(DlmError::Invariant(format!(
+                            "column id {} appears twice in a column change of {}.{}",
+                            col.column_id, t.target_schema, t.target_table
+                        )));
+                    }
+                }
+                for top in cols {
+                    check_nested_order(top, None, t)?;
+                }
+            }
             for f in &c.files_added {
                 if let Some(i) = f.partition_spec
                     && !t.partition_specs.iter().any(|s| s.index == i)
@@ -568,13 +616,12 @@ async fn commit_snapshot(
     conn: &mut CatalogConnection,
     plan: &MigrationPlan,
     snap: &PlannedSnapshot,
-    written: &WrittenDeletes,
-    first_ordinal: &HashMap<TableKey, u64>,
+    ctx: &SnapshotCtx<'_>,
     opts: &ApplyOptions,
     report: &mut ApplyReport,
 ) -> Result<Attempt> {
     conn.backend.begin().await?;
-    let result = build_and_write(conn, plan, snap, written, first_ordinal, opts, report).await;
+    let result = build_and_write(conn, plan, snap, ctx, opts, report).await;
     match result {
         Ok(Attempt::Committed(c)) => {
             conn.backend.commit().await?;
@@ -596,11 +643,15 @@ async fn build_and_write(
     conn: &mut CatalogConnection,
     plan: &MigrationPlan,
     snap: &PlannedSnapshot,
-    written: &WrittenDeletes,
-    first_ordinal: &HashMap<TableKey, u64>,
+    ctx: &SnapshotCtx<'_>,
     opts: &ApplyOptions,
     report: &mut ApplyReport,
 ) -> Result<Attempt> {
+    let SnapshotCtx {
+        written,
+        first_ordinal,
+        columns_before,
+    } = *ctx;
     conn.backend.lock_for_commit().await?;
     // Another worker may have committed this ordinal while we waited.
     if committed_ordinals(conn.backend.as_mut(), plan.plan_id)
@@ -665,6 +716,7 @@ async fn build_and_write(
     let mut changes_created_tables = Vec::new();
     let mut inserted_into = BTreeSet::new();
     let mut deleted_from = BTreeSet::new();
+    let mut altered = BTreeSet::new();
     let mut schema_changed = false;
     let mut files_added = 0u64;
     let mut delete_files_written = 0u64;
@@ -674,6 +726,10 @@ async fn build_and_write(
         if !matches!(tp.route, Route::MetadataOnly) {
             continue;
         }
+        let before: &[PlannedColumn] = columns_before
+            .get(&(snap.ordinal, ci))
+            .copied()
+            .unwrap_or(tp.columns.as_slice());
         if let std::collections::hash_map::Entry::Vacant(slot) = states.entry(change.table) {
             let state = if change.create_table {
                 schema_changed = true;
@@ -700,7 +756,17 @@ async fn build_and_write(
                     )));
                 }
                 let table_id = alloc.catalog();
-                let state = create_table(conn, &mut batch, &mut alloc, tp, schema_id, table_id, snapshot_id)?;
+                let initial = change.columns.as_deref().unwrap_or(&tp.columns);
+                let state = create_table(
+                    conn,
+                    &mut batch,
+                    &mut alloc,
+                    tp,
+                    initial,
+                    schema_id,
+                    table_id,
+                    snapshot_id,
+                )?;
                 changes_created_tables.push(format!(
                     "{}.{}",
                     quote_ident_dl(&tp.target_schema),
@@ -716,7 +782,7 @@ async fn build_and_write(
                         tp.target_schema, tp.target_table
                     )));
                 };
-                load_table_state(conn, tp, table_id).await?
+                load_table_state(conn, tp, before, table_id).await?
             };
             if first_ordinal.get(&change.table) == Some(&snap.ordinal) {
                 write_table_options(&mut batch, tp, state.table_id, state.created, report);
@@ -728,6 +794,14 @@ async fn build_and_write(
         }
         let state = states.get_mut(&change.table).expect("state inserted above");
         load_targets(conn, state, change).await?;
+
+        // Column changes (history: added, dropped, renamed, retyped).
+        if let Some(cols) = change.columns.as_deref().filter(|_| !change.create_table)
+            && apply_column_change(conn, &mut batch, state, cols, snapshot_id).await?
+        {
+            altered.insert(state.table_id);
+            schema_changed = true;
+        }
 
         // Name maps, data files.
         for f in &change.files_added {
@@ -844,6 +918,9 @@ async fn build_and_write(
     for id in &deleted_from {
         changes.push(format!("deleted_from_table:{id}"));
     }
+    for id in &altered {
+        changes.push(format!("altered_table:{id}"));
+    }
     let mut extra = match &snap.extra_info {
         serde_json::Value::Object(m) => m.clone(),
         serde_json::Value::Null => serde_json::Map::new(),
@@ -895,7 +972,7 @@ async fn build_and_write(
         ],
     );
     if schema_changed {
-        for state in states.values().filter(|s| s.created) {
+        for state in states.values().filter(|s| s.created || altered.contains(&s.table_id)) {
             batch.insert(
                 CatalogTable::SchemaVersions,
                 vec![
@@ -961,11 +1038,13 @@ fn write_schema(batch: &mut Batch, id: i64, name: &str, snapshot_id: i64) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_table(
     conn: &CatalogConnection,
     batch: &mut Batch,
     alloc: &mut Alloc,
     tp: &TablePlan,
+    initial: &[PlannedColumn],
     schema_id: i64,
     table_id: i64,
     snapshot_id: i64,
@@ -991,12 +1070,19 @@ fn create_table(
     // below every id the extension hands out later (max id + 1), because
     // ids are distinct and positive.
     let mut order = 0i64;
-    for c in &tp.columns {
+    for c in initial {
         write_column(conn, batch, c, table_id, None, snapshot_id, None, &mut order)?;
     }
     // Reserved ids begin and end at this snapshot, so GetNextColumnId stays
-    // above every field id in old files.
-    for c in &tp.reserved_columns {
+    // above every field id in old files. With history, a reserved id that is
+    // live in the first schema is a column dropped later: its own row ends
+    // when it is dropped.
+    let initial_ids: HashSet<i64> = all_columns(initial).map(|c| c.column_id).collect();
+    for c in tp
+        .reserved_columns
+        .iter()
+        .filter(|c| !initial_ids.contains(&c.column_id))
+    {
         write_column(
             conn,
             batch,
@@ -1064,7 +1150,7 @@ fn create_table(
         next_row_id: 0,
         file_size: 0,
         stats_row_exists: false,
-        col_types: column_types(tp),
+        col_types: column_types(tp, initial),
         col_stats: BTreeMap::new(),
         mappings: HashMap::new(),
         existing_maps: Vec::new(),
@@ -1074,9 +1160,12 @@ fn create_table(
     })
 }
 
-fn column_types(tp: &TablePlan) -> HashMap<i64, DataType> {
+/// Column id -> type for stats: every column the plan knows, with the
+/// types of `live` (the table's columns at this point of its history) winning.
+fn column_types(tp: &TablePlan, live: &[PlannedColumn]) -> HashMap<i64, DataType> {
     all_columns(&tp.columns)
         .chain(all_columns(&tp.reserved_columns))
+        .chain(all_columns(live))
         .map(|c| (c.column_id, c.ty.clone()))
         .collect()
 }
@@ -1093,14 +1182,13 @@ fn write_column(
     order: &mut i64,
 ) -> Result<()> {
     *order += 1;
-    let ty = conn.adapter.type_name(&c.ty)?;
     // ColumnToSQLRecursive: no default is the text 'NULL' typed 'literal'.
-    let initial_default = c.initial_default.as_ref().and_then(|v| render_value(v, &c.ty));
-    let default_value = c
-        .default_value
-        .as_ref()
-        .and_then(|v| render_value(v, &c.ty))
-        .unwrap_or_else(|| "NULL".to_string());
+    let ColumnDef {
+        ty,
+        initial_default,
+        default_value,
+        ..
+    } = ColumnDef::of(conn, c, parent)?;
     // Every list gets an element child and every map key/value children, or
     // the extension crashes reading it (delta2ducklake bug 1).
     let expected_children = match &c.ty {
@@ -1119,32 +1207,199 @@ fn write_column(
             c.children.len()
         )));
     }
-    batch.insert(
-        CatalogTable::Column,
-        vec![
-            ("column_id", SqlValue::Int(c.column_id)),
-            ("begin_snapshot", SqlValue::Int(begin)),
-            ("end_snapshot", SqlValue::opt_int(end)),
-            ("table_id", SqlValue::Int(table_id)),
-            ("column_order", SqlValue::Int(*order)),
-            ("column_name", SqlValue::Text(c.name.clone())),
-            ("column_type", SqlValue::Text(ty)),
-            ("initial_default", SqlValue::opt_text(initial_default)),
-            ("default_value", SqlValue::Text(default_value)),
-            ("nulls_allowed", SqlValue::Bool(c.nullable)),
-            ("parent_column", SqlValue::opt_int(parent)),
-            ("default_value_type", SqlValue::Text("literal".into())),
-            ("default_value_dialect", SqlValue::Text("duckdb".into())),
-        ],
-    );
+    let def = ColumnDef {
+        name: c.name.clone(),
+        ty,
+        nullable: c.nullable,
+        parent,
+        initial_default,
+        default_value,
+    };
+    batch.insert(CatalogTable::Column, def.row(c.column_id, table_id, begin, end, *order));
     for ch in &c.children {
         write_column(conn, batch, ch, table_id, Some(c.column_id), begin, end, order)?;
     }
     Ok(())
 }
 
-async fn load_table_state(conn: &mut CatalogConnection, tp: &TablePlan, table_id: i64) -> Result<TableState> {
-    let col_types = column_types(tp);
+/// The parts of a `ducklake_column` row that define a column version. Two
+/// rows of one column id with equal definitions are the same column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ColumnDef {
+    name: String,
+    ty: String,
+    nullable: bool,
+    parent: Option<i64>,
+    initial_default: Option<String>,
+    default_value: String,
+}
+
+impl ColumnDef {
+    fn of(conn: &CatalogConnection, c: &PlannedColumn, parent: Option<i64>) -> Result<Self> {
+        Ok(ColumnDef {
+            name: c.name.clone(),
+            ty: conn.adapter.type_name(&c.ty)?,
+            nullable: c.nullable,
+            parent,
+            initial_default: c.initial_default.as_ref().and_then(|v| render_value(v, &c.ty)),
+            default_value: c
+                .default_value
+                .as_ref()
+                .and_then(|v| render_value(v, &c.ty))
+                .unwrap_or_else(|| "NULL".to_string()),
+        })
+    }
+
+    fn row(&self, column_id: i64, table_id: i64, begin: i64, end: Option<i64>, order: i64) -> Row {
+        vec![
+            ("column_id", SqlValue::Int(column_id)),
+            ("begin_snapshot", SqlValue::Int(begin)),
+            ("end_snapshot", SqlValue::opt_int(end)),
+            ("table_id", SqlValue::Int(table_id)),
+            ("column_order", SqlValue::Int(order)),
+            ("column_name", SqlValue::Text(self.name.clone())),
+            ("column_type", SqlValue::Text(self.ty.clone())),
+            ("initial_default", SqlValue::opt_text(self.initial_default.clone())),
+            ("default_value", SqlValue::Text(self.default_value.clone())),
+            ("nulls_allowed", SqlValue::Bool(self.nullable)),
+            ("parent_column", SqlValue::opt_int(self.parent)),
+            ("default_value_type", SqlValue::Text("literal".into())),
+            ("default_value_dialect", SqlValue::Text("duckdb".into())),
+        ]
+    }
+}
+
+/// Move the table's live column rows to `cols`, as the extension does for
+/// ALTER TABLE (ducklake_transaction_state.cpp: a dropped field gets
+/// `end_snapshot` (ducklake_metadata_manager.cpp ExpireDroppedColumns); a
+/// renamed, retyped or otherwise altered field is dropped and re-inserted
+/// under the same column id (CancelOrDropField + new column); an added field
+/// is inserted). Unchanged rows stay. A re-inserted column keeps its
+/// `column_order`; new ones go after every existing order. Returns whether
+/// anything changed.
+async fn apply_column_change(
+    conn: &mut CatalogConnection,
+    batch: &mut Batch,
+    state: &mut TableState,
+    cols: &[PlannedColumn],
+    snapshot_id: i64,
+) -> Result<bool> {
+    let rows = conn
+        .backend
+        .query(
+            "SELECT column_id, column_order, column_name, column_type, nulls_allowed, parent_column, \
+             initial_default, default_value, end_snapshot FROM {T:ducklake_column} WHERE table_id = $1",
+            &[SqlValue::Int(state.table_id)],
+        )
+        .await?;
+    let mut max_order = 0i64;
+    let mut live: HashMap<i64, (i64, ColumnDef)> = HashMap::new();
+    for r in &rows {
+        let order = r[1].as_i64().unwrap_or(0);
+        max_order = max_order.max(order);
+        if !matches!(r[8], SqlValue::Null) {
+            continue;
+        }
+        let Some(id) = r[0].as_i64() else { continue };
+        live.insert(
+            id,
+            (
+                order,
+                ColumnDef {
+                    name: r[2].as_string().unwrap_or_default(),
+                    ty: r[3].as_string().unwrap_or_default(),
+                    nullable: r[4].as_bool().unwrap_or(true),
+                    parent: r[5].as_i64(),
+                    initial_default: r[6].as_string(),
+                    default_value: r[7].as_string().unwrap_or_else(|| "NULL".to_string()),
+                },
+            ),
+        );
+    }
+    let end_sql = "UPDATE {T:ducklake_column} SET end_snapshot = $1 \
+                   WHERE table_id = $2 AND column_id = $3 AND end_snapshot IS NULL";
+    let mut changed = false;
+    let mut wanted: HashSet<i64> = HashSet::new();
+    let mut stack: Vec<(&PlannedColumn, Option<i64>)> = cols.iter().rev().map(|c| (c, None)).collect();
+    while let Some((c, parent)) = stack.pop() {
+        stack.extend(c.children.iter().rev().map(|ch| (ch, Some(c.column_id))));
+        wanted.insert(c.column_id);
+        let def = ColumnDef::of(conn, c, parent)?;
+        let order = match live.get(&c.column_id) {
+            Some((_, have)) if *have == def => continue,
+            Some((order, have)) => {
+                batch.exec(
+                    end_sql,
+                    vec![
+                        SqlValue::Int(snapshot_id),
+                        SqlValue::Int(state.table_id),
+                        SqlValue::Int(c.column_id),
+                    ],
+                );
+                if have.ty != def.ty {
+                    // Retyped: earlier table-level bounds don't carry over.
+                    state.col_stats.insert(
+                        c.column_id,
+                        ColAgg {
+                            persisted: state.col_stats.get(&c.column_id).is_some_and(|a| a.persisted),
+                            ..ColAgg::unknown(c.ty.clone())
+                        },
+                    );
+                }
+                *order
+            }
+            None => {
+                max_order += 1;
+                if state.record_count > 0 && !c.ty.is_nested() {
+                    // Rows already in the table read NULL (or the initial
+                    // default) for a new column: bounds unknown.
+                    state.col_stats.entry(c.column_id).or_insert_with(|| ColAgg {
+                        persisted: false,
+                        ..ColAgg::unknown(c.ty.clone())
+                    });
+                }
+                max_order
+            }
+        };
+        batch.insert(
+            CatalogTable::Column,
+            def.row(c.column_id, state.table_id, snapshot_id, None, order),
+        );
+        state.col_types.insert(c.column_id, c.ty.clone());
+        changed = true;
+    }
+    let mut gone: Vec<i64> = live.keys().copied().filter(|id| !wanted.contains(id)).collect();
+    gone.sort_unstable();
+    for id in gone {
+        batch.exec(
+            end_sql,
+            vec![
+                SqlValue::Int(snapshot_id),
+                SqlValue::Int(state.table_id),
+                SqlValue::Int(id),
+            ],
+        );
+        // Dropped columns keep no table-level stats.
+        if let Some(agg) = state.col_stats.remove(&id)
+            && agg.persisted
+        {
+            batch.exec(
+                "DELETE FROM {T:ducklake_table_column_stats} WHERE table_id = $1 AND column_id = $2",
+                vec![SqlValue::Int(state.table_id), SqlValue::Int(id)],
+            );
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
+async fn load_table_state(
+    conn: &mut CatalogConnection,
+    tp: &TablePlan,
+    live: &[PlannedColumn],
+    table_id: i64,
+) -> Result<TableState> {
+    let col_types = column_types(tp, live);
     let b = conn.backend.as_mut();
     let stats = b
         .query(
