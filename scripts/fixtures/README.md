@@ -28,6 +28,14 @@ delta-storage 3.3.3) are taken from `$DLM_JARS` (default `/opt/dlm-toolchain/jar
 downloaded from Maven Central if missing. `--only iceberg,delta,hive` and `--tables a,b`
 rebuild a subset (the index is merged). A full run takes about 5 minutes.
 
+Hudi tables are opt-in: `--hudi` (or `--only hudi`) also builds `hudi/` with
+hudi-spark3.5-bundle_2.12 1.1.1 (downloaded into `$DLM_JARS`) in a separate Spark session
+(HoodieCatalog, Kryo): `cow_v8_partitioned`, `cow_v9_nested`, `mor_logs` (log files, must be
+refused), `mor_compacted` (inline compaction, no logs) and `schema_rename` (`.hoodie/.schema`,
+`name` renamed to `full_name`). Their `fixtures.json` adds `expect` (migrate/refuse),
+`table_version`, `table_type`, `live_base_files` (Spark) and `hudi_python` (file slices and
+rows as the `hudi` Python package sees them). About 2 minutes.
+
 ## How tests find them
 
 - `DLM_FIXTURES`: root. Tests that need fixtures read it and skip (pass with a printed note)

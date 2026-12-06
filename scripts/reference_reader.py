@@ -154,7 +154,9 @@ def read_hudi(args) -> pa.Table:
 
     try:
         table = HudiTableBuilder.from_base_uri(to_uri(args.location)).build()
-        batches = table.read_snapshot()
+        # hudi 0.6 renamed read_snapshot() to read().
+        read = getattr(table, "read_snapshot", None) or table.read
+        batches = read()
     except Exception as e:  # noqa: BLE001
         if "unsupported" in str(e).lower() or "not supported" in str(e).lower():
             raise Unsupported(f"hudi-rs: {e}") from e

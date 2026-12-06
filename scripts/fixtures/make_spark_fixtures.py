@@ -6,12 +6,16 @@ Layout (DLM_FIXTURES, default /tmp/dlm-fixtures):
                      namespace `iceberg`), metadata/vN.metadata.json + version-hint.text
   delta/<table>/     path-based Delta tables
   hive/<table>/      plain Parquet with Hive-style partition directories
+  hudi/<table>/      path-based Hudi tables (only with --hudi; Hudi 1.1, own Spark session)
   <fmt>/<table>/fixtures.json   expected live state (row_count, id_sum from Spark) + features
   fixtures.json      index of every table
 
 Run with the /opt/dlm-venv python (pyspark 3.5) and the jars in /opt/dlm-toolchain/jars:
   /opt/dlm-venv/bin/python scripts/fixtures/make_spark_fixtures.py [--only iceberg,delta,hive]
-      [--tables v2_nested,dv] [--clean]
+      [--tables v2_nested,dv] [--clean] [--hudi]
+
+--hudi also builds the Hudi tables (hudi-spark3.5-bundle, downloaded into DLM_JARS). Hudi needs
+its own SparkSession (HoodieCatalog as spark_catalog, Kryo), so that group runs in a child process.
 """
 
 from __future__ import annotations
@@ -33,11 +37,14 @@ JARS = [
     f"delta-spark_2.12-{DELTA_VERSION}.jar",
     f"delta-storage-{DELTA_VERSION}.jar",
 ]
+HUDI_VERSION = "1.1.1"
+HUDI_JAR = f"hudi-spark3.5-bundle_2.12-{HUDI_VERSION}.jar"
 MAVEN = "https://repo1.maven.org/maven2"
 JAR_URLS = {
     JARS[0]: f"{MAVEN}/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/{ICEBERG_VERSION}/{JARS[0]}",
     JARS[1]: f"{MAVEN}/io/delta/delta-spark_2.12/{DELTA_VERSION}/{JARS[1]}",
     JARS[2]: f"{MAVEN}/io/delta/delta-storage/{DELTA_VERSION}/{JARS[2]}",
+    HUDI_JAR: f"{MAVEN}/org/apache/hudi/hudi-spark3.5-bundle_2.12/{HUDI_VERSION}/{HUDI_JAR}",
 }
 
 MOR = (
@@ -50,12 +57,12 @@ INDEX: list[dict] = []
 FAILURES: list[str] = []
 
 
-def ensure_jars() -> list[str]:
+def ensure_jars(jars: list[str] = JARS) -> list[str]:
     import urllib.request
 
     os.makedirs(JAR_DIR, exist_ok=True)
     paths = []
-    for j in JARS:
+    for j in jars:
         p = os.path.join(JAR_DIR, j)
         if not os.path.exists(p):
             print(f"downloading {JAR_URLS[j]}", flush=True)
@@ -65,11 +72,8 @@ def ensure_jars() -> list[str]:
     return paths
 
 
-def make_spark():
-    from pyspark.sql import SparkSession
-
-    jars = ensure_jars()
-    java_opens = " ".join(
+def java_opens() -> str:
+    return " ".join(
         f"--add-opens=java.base/{p}=ALL-UNNAMED"
         for p in [
             "java.lang", "java.lang.invoke", "java.lang.reflect", "java.io", "java.net",
@@ -77,6 +81,12 @@ def make_spark():
             "sun.nio.ch", "sun.nio.cs", "sun.security.action", "sun.util.calendar",
         ]
     )
+
+
+def make_spark():
+    from pyspark.sql import SparkSession
+
+    jars = ensure_jars()
     spark = (
         SparkSession.builder.master("local[2]")
         .appName("dlm-fixtures")
@@ -96,8 +106,34 @@ def make_spark():
         .config("spark.ui.enabled", "false")
         .config("spark.ui.showConsoleProgress", "false")
         .config("spark.driver.memory", "2g")
-        .config("spark.driver.extraJavaOptions", java_opens + " -Duser.timezone=UTC")
+        .config("spark.driver.extraJavaOptions", java_opens() + " -Duser.timezone=UTC")
         .config("spark.sql.warehouse.dir", os.path.join(ROOT, "_spark_warehouse"))
+        .getOrCreate()
+    )
+    spark.sparkContext.setLogLevel("WARN")
+    return spark
+
+
+def make_hudi_spark():
+    from pyspark.sql import SparkSession
+
+    jars = ensure_jars([HUDI_JAR])
+    spark = (
+        SparkSession.builder.master("local[2]")
+        .appName("dlm-fixtures-hudi")
+        .config("spark.jars", ",".join(jars))
+        .config("spark.serializer", "org.apache.spark.serializer.KryoSerializer")
+        .config("spark.sql.extensions", "org.apache.spark.sql.hudi.HoodieSparkSessionExtension")
+        .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.hudi.catalog.HoodieCatalog")
+        .config("spark.kryo.registrator", "org.apache.spark.HoodieSparkKryoRegistrar")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.shuffle.partitions", "2")
+        .config("spark.default.parallelism", "2")
+        .config("spark.ui.enabled", "false")
+        .config("spark.ui.showConsoleProgress", "false")
+        .config("spark.driver.memory", "2g")
+        .config("spark.driver.extraJavaOptions", java_opens() + " -Duser.timezone=UTC")
+        .config("spark.sql.warehouse.dir", os.path.join(ROOT, "_spark_warehouse_hudi"))
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("WARN")
@@ -597,6 +633,167 @@ def hive_partitioned(spark):
 
 HIVE = [hive_partitioned]
 
+# --------------------------------------------------------------------------- hudi
+# Hudi tables for dlm-source-hudi (stream W2-hudi). Each records, besides row_count/id_sum,
+# `live_base_files` (Spark's view of the latest file slices), `table_version`, `table_type` and
+# `expect` (what the migrator should do: migrate or refuse).
+
+
+def hpath(name: str) -> str:
+    return os.path.join(ROOT, "hudi", name)
+
+
+def hudi_opts(name: str, table_type: str = "COPY_ON_WRITE", partition: str | None = None,
+              version: int | None = None, **extra) -> dict:
+    o = {
+        "hoodie.table.name": name,
+        "hoodie.datasource.write.table.type": table_type,
+        "hoodie.datasource.write.recordkey.field": "id",
+        "hoodie.datasource.write.precombine.field": "ts",
+        "hoodie.datasource.write.hive_style_partitioning": "true",
+        # One file group per partition per insert, no bin-packing into old files: keeps
+        # file slices (and the writer schema of each base file) easy to reason about.
+        "hoodie.parquet.small.file.limit": "0",
+        "hoodie.upsert.shuffle.parallelism": "1",
+        "hoodie.insert.shuffle.parallelism": "1",
+        "hoodie.metadata.enable": "false",
+        "hoodie.clean.automatic": "false",
+        "hoodie.archive.automatic": "false",
+    }
+    if partition:
+        o["hoodie.datasource.write.partitionpath.field"] = partition
+        o["hoodie.datasource.write.keygenerator.class"] = "org.apache.hudi.keygen.SimpleKeyGenerator"
+    else:
+        o["hoodie.datasource.write.keygenerator.class"] = "org.apache.hudi.keygen.NonpartitionedKeyGenerator"
+    if version:
+        o["hoodie.write.table.version"] = str(version)
+    o.update({k: str(v) for k, v in extra.items()})
+    return o
+
+
+def hudi_write(df, path: str, opts: dict, op: str, mode: str = "append") -> None:
+    df.write.format("hudi").options(**opts).option("hoodie.datasource.write.operation", op).mode(mode).save(path)
+
+
+def hudi_props(path: str) -> dict:
+    out = {}
+    for line in open(os.path.join(path, ".hoodie", "hoodie.properties")):
+        if "=" in line and not line.startswith("#"):
+            k, v = line.rstrip("\n").split("=", 1)
+            out[k] = v
+    return out
+
+
+def hudi_record(spark, name: str, features: list[str], expect: str, **extra) -> None:
+    p = hpath(name)
+    st = stats_snapshot(spark, p)
+    files = spark.read.format("hudi").load(p).select("_hoodie_file_name").distinct().collect()
+    props = hudi_props(p)
+    record("hudi", name, p, st, features=features, expect=expect,
+           table_version=int(props.get("hoodie.table.version", "0")),
+           table_type=props.get("hoodie.table.type"),
+           live_base_files=sorted(r[0] for r in files), hudi_python=hudi_python(p), **extra)
+
+
+def hudi_python(p: str) -> dict:
+    """What hudi-rs itself (the `hudi` Python package) sees: file slices and snapshot rows."""
+    try:
+        from hudi import HudiTableBuilder
+
+        t = HudiTableBuilder.from_base_uri(p).build()
+        fs = t.get_file_slices()
+        read = getattr(t, "read_snapshot", None) or t.read
+        return {"file_slices": len(fs), "with_logs": sum(1 for s in fs if s.has_log_files()),
+                "rows": sum(b.num_rows for b in read())}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e).splitlines()[0]}
+
+
+def stats_snapshot(spark, p: str) -> dict:
+    row = spark.read.format("hudi").load(p).selectExpr("count(*) AS c", "sum(id) AS s").collect()[0]
+    return {"row_count": int(row["c"]), "id_sum": int(row["s"]) if row["s"] is not None else None}
+
+
+def hudi_cow_v8_partitioned(spark):
+    n = "cow_v8_partitioned"
+    o = hudi_opts(n, partition="category", version=8)
+    hudi_write(base_df(spark, 0, 100), hpath(n), o, "insert", mode="overwrite")
+    hudi_write(base_df(spark, 100, 160), hpath(n), o, "insert")
+    upd = base_df(spark, 0, 20).selectExpr("id", "concat(name, '_v2') AS name", "category",
+                                           "amount", "ts + INTERVAL 1 DAY AS ts")
+    hudi_write(upd, hpath(n), o, "upsert")
+    hudi_record(spark, n, ["COW", "table version 8", "hive-style partitions (string)",
+                           "upsert rewrites base files"], "migrate")
+
+
+def hudi_cow_v9_nested(spark):
+    n = "cow_v9_nested"
+    o = hudi_opts(n)
+    df = base_df(spark, 0, 50).selectExpr(
+        "id", "name", "amount", "ts", "CAST(ts AS DATE) AS dt",
+        "named_struct('a', id, 'b', name) AS st", "array(id, id + 1) AS arr",
+        "map(name, amount) AS mp")
+    hudi_write(df, hpath(n), o, "insert", mode="overwrite")
+    hudi_record(spark, n, ["COW", "table version 9", "struct/list/map", "date, decimal, timestamp"],
+                "migrate")
+
+
+def hudi_mor_logs(spark):
+    n = "mor_logs"
+    o = hudi_opts(n, table_type="MERGE_ON_READ", partition="category",
+                  **{"hoodie.compact.inline": "false"})
+    hudi_write(base_df(spark, 0, 80), hpath(n), o, "insert", mode="overwrite")
+    upd = base_df(spark, 0, 10).selectExpr("id", "concat(name, '_v2') AS name", "category", "amount", "ts")
+    hudi_write(upd, hpath(n), o, "upsert")
+    hudi_record(spark, n, ["MOR", "log files after upsert"], "refuse")
+
+
+def hudi_mor_compacted(spark):
+    n = "mor_compacted"
+    o = hudi_opts(n, table_type="MERGE_ON_READ",
+                  **{"hoodie.compact.inline": "true", "hoodie.compact.inline.max.delta.commits": "2"})
+    hudi_write(base_df(spark, 0, 80), hpath(n), o, "insert", mode="overwrite")
+    upd = base_df(spark, 0, 10).selectExpr("id", "concat(name, '_v2') AS name", "category", "amount", "ts")
+    # The second delta commit triggers an inline compaction: every file slice ends log-free.
+    hudi_write(upd, hpath(n), o, "upsert")
+    hudi_record(spark, n, ["MOR", "inline compaction, no log files in the latest slices"], "migrate")
+
+
+def hudi_schema_rename(spark):
+    n = "schema_rename"
+    p = hpath(n)
+    spark.sql(f"DROP TABLE IF EXISTS {n}")
+    spark.sql("SET hoodie.schema.on.read.enable=true")
+    # A rename is a drop + add to Hudi's writer-side schema check.
+    spark.sql("SET hoodie.datasource.write.schema.allow.auto.evolution.column.drop=true")
+    spark.sql(
+        f"CREATE TABLE {n} (id BIGINT, name STRING, amount DECIMAL(12,2), ts TIMESTAMP) USING hudi "
+        f"LOCATION '{p}' TBLPROPERTIES (type='cow', primaryKey='id', preCombineField='ts', "
+        f"'hoodie.parquet.small.file.limit'='0', 'hoodie.metadata.enable'='false', "
+        f"'hoodie.schema.on.read.enable'='true', "
+        f"'hoodie.datasource.write.schema.allow.auto.evolution.column.drop'='true')")
+    spark.sql(f"INSERT INTO {n} SELECT id, name, amount, ts FROM ({base_df_sql(0, 30)})")
+    spark.sql(f"ALTER TABLE {n} RENAME COLUMN name TO full_name")
+    spark.sql(f"ALTER TABLE {n} ADD COLUMNS (note STRING)")
+    spark.sql(f"INSERT INTO {n} SELECT id, name, amount, ts, 'new' FROM ({base_df_sql(30, 50)})")
+    st = stats_snapshot(spark, p)
+    names = spark.sql(f"SELECT count(full_name) AS c FROM {n}").collect()[0]["c"]
+    files = spark.read.format("hudi").load(p).select("_hoodie_file_name").distinct().collect()
+    props = hudi_props(p)
+    record("hudi", n, p, st, features=["COW", ".hoodie/.schema", "rename name -> full_name", "add column"],
+           expect="migrate", table_version=int(props.get("hoodie.table.version", "0")),
+           table_type=props.get("hoodie.table.type"), non_null_full_name=int(names),
+           live_base_files=sorted(r[0] for r in files), hudi_python=hudi_python(p))
+    spark.sql(f"DROP TABLE IF EXISTS {n}")
+
+
+def base_df_sql(start: int, end: int) -> str:
+    cols = ", ".join(c.strip() for c in BASE_COLS.split(",\n"))
+    return f"SELECT {cols} FROM range({start}, {end})"
+
+
+HUDI = [hudi_cow_v8_partitioned, hudi_cow_v9_nested, hudi_mor_logs, hudi_mor_compacted, hudi_schema_rename]
+
 # --------------------------------------------------------------------------- main
 
 
@@ -605,14 +802,31 @@ def main() -> int:
     ap.add_argument("--only", default="iceberg,delta,hive")
     ap.add_argument("--tables", default="", help="comma list of table names to (re)build")
     ap.add_argument("--clean", action="store_true", help="remove DLM_FIXTURES first")
+    ap.add_argument("--hudi", action="store_true", help="also build the Hudi tables (hudi/)")
     args = ap.parse_args()
     if args.clean and os.path.exists(ROOT):
         shutil.rmtree(ROOT)
     os.makedirs(ROOT, exist_ok=True)
-    only = set(args.only.split(","))
+    only = set(filter(None, args.only.split(",")))
+    if args.hudi:
+        only.add("hudi")
     wanted = set(filter(None, args.tables.split(",")))
-    spark = make_spark()
-    groups = [("iceberg", ICEBERG, "ice_"), ("delta", DELTA, "delta_"), ("hive", HIVE, "hive_")]
+    if "hudi" in only and only != {"hudi"}:
+        # Hudi needs its own SparkSession: build the other formats here, Hudi in a child.
+        import subprocess
+        rest = ",".join(sorted(only - {"hudi"}))
+        cmd = [sys.executable, os.path.abspath(__file__), "--only", rest]
+        if args.tables:
+            cmd += ["--tables", args.tables]
+        rc = subprocess.call(cmd)
+        cmd = [sys.executable, os.path.abspath(__file__), "--only", "hudi"]
+        if args.tables:
+            cmd += ["--tables", args.tables]
+        return subprocess.call(cmd) or rc
+    hudi_only = only == {"hudi"}
+    spark = make_hudi_spark() if hudi_only else make_spark()
+    groups = [("iceberg", ICEBERG, "ice_"), ("delta", DELTA, "delta_"), ("hive", HIVE, "hive_"),
+              ("hudi", HUDI, "hudi_")]
     for fmt, fns, prefix in groups:
         if fmt not in only:
             continue
@@ -645,6 +859,7 @@ def main() -> int:
             "spark_version": spark.version,
             "iceberg_version": ICEBERG_VERSION,
             "delta_version": DELTA_VERSION,
+            "hudi_version": HUDI_VERSION,
             "root_at_generation": ROOT,
             "tables": tables,
         }, f, indent=2, default=str)
