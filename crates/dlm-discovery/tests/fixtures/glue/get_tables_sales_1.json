@@ -1,0 +1,41 @@
+{
+  "TableList": [
+    {
+      "Name": "orders",
+      "DatabaseName": "sales",
+      "TableType": "EXTERNAL_TABLE",
+      "Parameters": {"EXTERNAL": "TRUE", "classification": "parquet"},
+      "StorageDescriptor": {
+        "Columns": [
+          {"Name": "id", "Type": "bigint"},
+          {"Name": "Amount", "Type": "decimal(12,2)", "Comment": "money"},
+          {"Name": "tags", "Type": "array<string>"}
+        ],
+        "Location": "s3://lake/sales/orders",
+        "InputFormat": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+        "OutputFormat": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat",
+        "SerdeInfo": {"SerializationLibrary": "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe", "Parameters": {"serialization.format": "1"}}
+      },
+      "PartitionKeys": [{"Name": "dt", "Type": "date"}, {"Name": "region", "Type": "string"}]
+    },
+    {
+      "Name": "events_iceberg",
+      "DatabaseName": "sales",
+      "TableType": "EXTERNAL_TABLE",
+      "Parameters": {"table_type": "ICEBERG", "metadata_location": "s3://lake/sales/events/metadata/00003-abc.metadata.json"},
+      "StorageDescriptor": {"Columns": [{"Name": "id", "Type": "bigint"}], "Location": "s3://lake/sales/events"}
+    },
+    {
+      "Name": "customers_delta",
+      "DatabaseName": "sales",
+      "TableType": "EXTERNAL_TABLE",
+      "Parameters": {"spark.sql.sources.provider": "delta"},
+      "StorageDescriptor": {
+        "Columns": [{"Name": "col", "Type": "array<string>"}],
+        "Location": "s3://lake/sales/customers-__PLACEHOLDER__",
+        "SerdeInfo": {"Parameters": {"path": "s3a://lake/sales/customers"}}
+      }
+    }
+  ],
+  "NextToken": "tables-page-2"
+}

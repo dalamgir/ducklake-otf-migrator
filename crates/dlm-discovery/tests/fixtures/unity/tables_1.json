@@ -1,0 +1,17 @@
+{
+  "tables": [
+    {"name": "marksheet", "catalog_name": "main", "schema_name": "default", "table_type": "MANAGED",
+     "data_source_format": "DELTA", "storage_location": "file:///tmp/uc/marksheet/",
+     "columns": [{"name": "id", "type_text": "int", "type_name": "INT", "position": 0, "nullable": false}],
+     "properties": {"delta.minReaderVersion": "1"}},
+    {"name": "user_countries", "catalog_name": "main", "schema_name": "default", "table_type": "EXTERNAL",
+     "data_source_format": "PARQUET", "storage_location": "s3://lake/uc/user_countries",
+     "columns": [
+       {"name": "country", "type_text": "string", "type_name": "STRING", "position": 2, "partition_index": 0},
+       {"name": "first_name", "type_text": "string", "type_name": "STRING", "position": 0},
+       {"name": "Age", "type_text": "bigint", "type_name": "LONG", "position": 1},
+       {"name": "ts", "type_text": "timestamp_ntz", "type_name": "TIMESTAMP_NTZ", "position": 3}
+     ]}
+  ],
+  "next_page_token": "p2"
+}

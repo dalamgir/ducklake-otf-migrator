@@ -12,3 +12,22 @@ dlm-model = { path = "../dlm-model" }
 dlm-storage = { path = "../dlm-storage" }
 dlm-discovery = { path = "../dlm-discovery" }
 dlm-parquet = { path = "../dlm-parquet" }
+async-trait = { workspace = true }
+futures-util = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+dlm-planner = { path = "../dlm-planner" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-deletes = { path = "../dlm-deletes" }
+dlm-validate = { path = "../dlm-validate" }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+parquet = { workspace = true, features = ["arrow", "snap"] }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true
