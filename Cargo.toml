@@ -49,8 +49,11 @@ webpki-roots = "1"
 # S5-validate: catalog invariant checks on SQLite catalogs
 rusqlite = { version = "0.43", features = ["bundled"] }
 # S6 (Delta reader): delta-kernel-rs 0.31.0 with arrow 60 / object_store 0.14 (same
-# object_store as dlm-storage, same arrow as iceberg-rust 0.10). The default engine moved to its
-# own crate in 0.31 and isn't on crates.io yet, so both come from the v0.31.0 git tag.
+# object_store as dlm-storage). The default engine moved to its own crate in 0.31 and isn't on
+# crates.io yet, so both come from the v0.31.0 git tag.
+# Two arrow/parquet majors compile (58 for iceberg 0.11 / dlm-parquet / dlm-deletes / dlm-ducklake
+# tests, 60 here): kernel 0.31 offers only `arrow-59` (object_store 0.13) and `arrow-60`
+# (kernel/Cargo.toml), and iceberg 0.11 requires parquet ^58.4. Revisit when either moves.
 delta_kernel = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "internal-api"] }
 delta_kernel_default_engine = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "rustls"] }
 
