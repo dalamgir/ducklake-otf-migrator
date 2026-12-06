@@ -327,6 +327,7 @@ pub fn plan(data_path: &Path, tables: Vec<TablePlan>, snapshots: Vec<PlannedSnap
         plan_id: uuid::Uuid::new_v4(),
         created_at: TimestampMicros::now(),
         tool_version: "test".into(),
+        catalog_options: Default::default(),
         spec: SpecVersion::V1_1,
         caps: CatalogCaps::default(),
         data_path: url(data_path).as_dir(),

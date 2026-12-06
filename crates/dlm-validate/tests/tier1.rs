@@ -143,6 +143,7 @@ fn fixture() -> Fixture {
         plan_id: uuid::Uuid::nil(),
         created_at: TimestampMicros(0),
         tool_version: "test".into(),
+        catalog_options: Default::default(),
         spec: Default::default(),
         caps: Default::default(),
         data_path: root.join("lake").unwrap(),

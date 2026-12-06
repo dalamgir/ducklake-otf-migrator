@@ -45,7 +45,7 @@ async fn build(cli: &DuckDbCli) -> Lake {
     std::fs::create_dir_all(d.join("data")).unwrap();
     let catalog = format!("sqlite:{}", d.join("cat.sqlite").display());
     let sql = format!(
-        "ATTACH 'ducklake:{catalog}' AS l (DATA_PATH '{data}/');
+        "ATTACH 'ducklake:{catalog}' AS l (DATA_PATH '{data}/', DATA_INLINING_ROW_LIMIT 0);
          CREATE TABLE l.main.t(id BIGINT, x DOUBLE, s VARCHAR, st STRUCT(a INTEGER, b VARCHAR), li INTEGER[], p INTEGER);
          INSERT INTO l.main.t VALUES {ROWS};
          INSERT INTO l.main.t VALUES (7, 2.5, 'g', NULL, [7], 3), (8, 3.5, 'h', NULL, [8], 3);
