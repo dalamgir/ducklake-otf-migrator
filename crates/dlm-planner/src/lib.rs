@@ -2,22 +2,30 @@
 //! rewrite routing. Produces a [`MigrationPlan`] and enforces the catalog
 //! caps set by milestone 0.
 //!
-//! Milestone 1 implements the `latest` history policy: one synthetic
-//! latest-state commit per table becomes `ceil(files / import_chunk_files)`
-//! DuckLake snapshots. The pieces the other policies need are already
-//! separate: per-table planning produces a list of [`TableChange`]s with
-//! timestamps, and [`timeline::merge_timelines`] merges any number of
-//! per-table timelines into the catalog-wide snapshot order. `since`,
-//! `last`, `full` and `squash` (milestone 3) only change how a table's
-//! commits become timeline entries.
+//! * `latest`: one synthetic latest-state commit per table becomes
+//!   `ceil(files / import_chunk_files)` DuckLake snapshots at migration time.
+//! * `full`, `last:n`, `since:t`, `squash:<interval>` ([`history`]): the
+//!   table's kept commits are replayed; the first kept state becomes a base
+//!   snapshot (create table, every live file and delete set), each later
+//!   commit (or squash window) a snapshot with the files it added and ended,
+//!   new cumulative delete sets, cleared ones, and the column tree when the
+//!   schema changed ([`TableChange::columns`]). Snapshots keep the source
+//!   commit time.
 //!
-//! Nothing here does I/O: footers are read by the caller (`dlm-parquet`) and
-//! position-delete files are resolved by `dlm-deletes` before planning.
+//! Every table's changes are merged into one catalog-wide order by
+//! [`timeline::merge_timelines`]. Each snapshot's `extra_info` names the
+//! source commit whose state it holds (`source_id`, plus `source_ids` when
+//! several were folded), so the source-id map survives without the ledger.
+//!
+//! Nothing here does I/O: footers are read by the caller (`dlm-parquet`) for
+//! every file [`footer_files`] lists, and position-delete files are resolved
+//! by `dlm-deletes` before planning.
 
 mod binding;
 mod caps;
 mod columns;
 mod deletes;
+mod history;
 mod partition;
 mod route;
 mod stats;
@@ -31,6 +39,7 @@ mod tests;
 use crate::binding::{Effective, NameMaps, effective_binding};
 use crate::columns::{FieldIndex, duplicate_field_ids, live_columns, reserved_columns, unsupported_types};
 use crate::deletes::{DeleteIssue, DeletePlan, plan_deletes};
+use crate::history::{Entry, plan_history};
 use crate::partition::{ReducedSpecs, reduce_specs};
 use crate::route::{Disposition, classify, rewrite_or_refuse};
 use crate::stats::{disagreements, file_stats, stats_policy};
@@ -38,13 +47,14 @@ use dlm_model::caps::CatalogCaps;
 use dlm_model::footer::FooterInfo;
 use dlm_model::ids::{ObjectUrl, TimestampMicros};
 use dlm_model::plan::{
-    CatalogUsage, MigrationPlan, PlanReport, PlannedFile, PlannedSnapshot, Route, TableChange, TableKey, TablePlan,
-    TargetFeatures,
+    CatalogUsage, MigrationPlan, PlanReport, PlannedColumn, PlannedFile, PlannedSnapshot, Route, TableChange, TableKey,
+    TablePlan, TargetFeatures,
 };
 use dlm_model::reader::HistoryPolicy;
 use dlm_model::schema::{FieldIdSource, Schema, SchemaId};
-use dlm_model::table::{FileFormat, RefKind, RewriteReason, SourceTable, SpecId};
+use dlm_model::table::{Commit, DataFile, FileFormat, RefKind, RewriteReason, SourceTable, SpecId};
 use dlm_model::{DlmError, Result};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use timeline::{TableTimeline, TimelineEntry, merge_timelines};
 
@@ -55,7 +65,8 @@ const TABLE_UUID_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x3c1e_7a52_9d4b_
 
 pub const AUTHOR: &str = "ducklake-migrate";
 
-/// One source table to plan, with the footers of its live data files.
+/// One source table to plan, with the footers of every data file it adds
+/// ([`footer_files`]): with history that includes files added by later commits.
 #[derive(Debug, Clone)]
 pub struct PlannerInput {
     pub table: SourceTable,
@@ -75,7 +86,9 @@ pub struct PlannerOptions {
     /// Plan even if the catalog lacks the milestone 0 indexes.
     pub allow_missing_indexes: bool,
     pub run_id: uuid::Uuid,
-    /// Only `Latest` in milestone 1.
+    /// How much of each table's history becomes DuckLake snapshots. Must
+    /// match the policy the tables were loaded with (a reader may load more
+    /// than the policy keeps: the extra prefix is folded into the base).
     pub history: HistoryPolicy,
     /// DuckLake `expire_older_than` (an interval string). Catalog-scoped:
     /// DuckLake refuses it per table (ducklake_util.cpp ValidateConfigOptionScope).
@@ -130,10 +143,11 @@ pub fn plan(
     usage: &CatalogUsage,
     opts: &PlannerOptions,
 ) -> Result<MigrationPlan> {
-    if opts.history != HistoryPolicy::Latest {
-        return Err(DlmError::Unsupported(format!(
-            "history policy {:?} arrives in milestone 3; milestone 1 plans latest state only",
-            opts.history
+    if let HistoryPolicy::Squash(i) = opts.history
+        && i <= 0
+    {
+        return Err(DlmError::Config(format!(
+            "squash interval must be positive, got {i} microseconds"
         )));
     }
     if let Some(spec) = usage.spec {
@@ -163,27 +177,20 @@ pub fn plan(
 
     for (i, input) in inputs.iter().enumerate() {
         let key = TableKey(i as u32);
-        let out = plan_table(key, input, features, &existing, &mut taken, opts, &mut report)?;
+        let out = plan_table(key, input, features, &existing, &mut taken, opts, now, &mut report)?;
         if out.plan.route == Route::MetadataOnly {
             let label = format!("{}.{}", input.target_schema, input.target_table);
-            totals.live_files_per_table.push((label, out.file_count));
+            totals.live_files_per_table.push((label, out.max_live_files));
             totals.data_files += out.file_count;
             totals.table_column_stats_rows += out.live_leaves;
-            let n = out.changes.len();
             timelines.push(TableTimeline {
                 table: key,
                 entries: out
                     .changes
                     .into_iter()
-                    .enumerate()
-                    .map(|(chunk, change)| TimelineEntry {
-                        committed_at: now,
-                        item: ChunkItem {
-                            change,
-                            chunk,
-                            chunks: n,
-                            source_committed_at: out.source_committed_at,
-                        },
+                    .map(|item| TimelineEntry {
+                        committed_at: item.committed_at,
+                        item,
                     })
                     .collect(),
             });
@@ -216,34 +223,90 @@ pub fn plan(
     })
 }
 
-struct ChunkItem {
+/// Every data file whose Parquet footer the planner needs for `table`: the
+/// files added by any of its commits (with history, files added by later
+/// commits too, not only the live ones). The caller reads these footers
+/// (`dlm-parquet`) and passes them in [`PlannerInput::footers`].
+pub fn footer_files(table: &SourceTable) -> Vec<ObjectUrl> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for c in &table.commits {
+        for f in &c.files_added {
+            if seen.insert(&f.key) {
+                out.push(f.key.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The policy as written on the command line (`full`, `last:5`, ...).
+pub fn policy_label(p: &HistoryPolicy) -> String {
+    match p {
+        HistoryPolicy::Latest => "latest".into(),
+        HistoryPolicy::Full => "full".into(),
+        HistoryPolicy::Last(n) => format!("last:{n}"),
+        HistoryPolicy::Since(t) => format!("since:{}", t.0),
+        HistoryPolicy::Squash(us) => {
+            let (n, u) = [
+                (86_400_000_000, "d"),
+                (3_600_000_000, "h"),
+                (60_000_000, "m"),
+                (1_000_000, "s"),
+            ]
+            .into_iter()
+            .find(|(m, _)| us % m == 0)
+            .map(|(m, u)| (us / m, u))
+            .unwrap_or((*us, "us"));
+            format!("squash:{n}{u}")
+        }
+    }
+}
+
+/// One table change on the timeline, with what its snapshot records.
+struct ChangeItem {
     change: TableChange,
+    committed_at: TimestampMicros,
     chunk: usize,
     chunks: usize,
+    /// Source commits this change represents (the last is its state).
+    source_ids: Vec<String>,
     source_committed_at: Option<TimestampMicros>,
+    base: bool,
+    /// Non-main refs pointing at this change's source state.
+    refs: Vec<String>,
+    /// Only moves the columns to the current schema (no source commit).
+    schema_only: bool,
 }
 
 fn snapshot_for(
     ordinal: u64,
-    m: Merged<ChunkItem>,
+    m: Merged<ChangeItem>,
     tables: &[TablePlan],
     opts: &PlannerOptions,
     plan_id: uuid::Uuid,
 ) -> PlannedSnapshot {
     let t = &tables[m.table.0 as usize];
-    let ChunkItem {
+    let ChangeItem {
         change,
         chunk,
         chunks,
+        source_ids,
         source_committed_at,
+        base,
+        refs,
+        schema_only,
+        ..
     } = m.item;
+    let policy = policy_label(&opts.history);
+    let latest = opts.history == HistoryPolicy::Latest;
     let mut extra = serde_json::json!({
         "format": t.source_format.to_string(),
         "table": t.source.ident.to_string(),
         "target": format!("{}.{}", t.target_schema, t.target_table),
         "source_id": change.source_id,
         "ref": "main",
-        "policy": "latest",
+        "policy": policy,
         "run_id": opts.run_id.to_string(),
         "plan_id": plan_id.to_string(),
         "chunk": chunk,
@@ -252,16 +315,41 @@ fn snapshot_for(
     if let Some(ts) = source_committed_at {
         extra["source_committed_at"] = serde_json::json!(ts.0);
     }
+    if !latest {
+        if source_ids.len() > 1 {
+            extra["source_ids"] = serde_json::json!(source_ids);
+        }
+        if base {
+            extra["base_state"] = serde_json::json!(true);
+        }
+    }
+    if !refs.is_empty() {
+        extra["refs"] = serde_json::json!(refs);
+    }
+    if schema_only {
+        extra["schema_only"] = serde_json::json!(true);
+    }
+    let what = if schema_only {
+        format!("{policy}, current schema after source commit {}", change.source_id)
+    } else if latest {
+        "latest state".to_string()
+    } else if base {
+        format!("{policy}, base state at source commit {}", change.source_id)
+    } else {
+        format!("{policy}, source commit {}", change.source_id)
+    };
+    let chunk_note = if latest || chunks > 1 {
+        format!(", chunk {}/{}", chunk + 1, chunks)
+    } else {
+        String::new()
+    };
     PlannedSnapshot {
         ordinal,
         committed_at: m.committed_at,
         author: AUTHOR.to_string(),
         commit_message: Some(format!(
-            "migrate {} table {} (latest state, chunk {}/{})",
-            t.source_format,
-            t.source.ident,
-            chunk + 1,
-            chunks
+            "migrate {} table {} ({what}{chunk_note})",
+            t.source_format, t.source.ident
         )),
         extra_info: extra,
         changes: vec![change],
@@ -270,12 +358,51 @@ fn snapshot_for(
 
 struct TableOutcome {
     plan: TablePlan,
-    changes: Vec<TableChange>,
+    changes: Vec<ChangeItem>,
+    /// Data file rows the plan writes for this table (live and ended).
     file_count: u64,
+    /// Most files live at once.
+    max_live_files: u64,
     live_leaves: u64,
-    source_committed_at: Option<TimestampMicros>,
 }
 
+/// Delta files whose `numRecords` is missing from the log come with
+/// `record_count = 0` and the commit summary counts them under
+/// `dlm.files_missing_num_records`; their row count is the footer's
+/// `num_rows` (dlm-source-delta lib docs). Returns the table with those
+/// counts filled in, borrowed when nothing needed it.
+fn patch_record_counts<'a>(
+    t: &'a SourceTable,
+    footers: &HashMap<ObjectUrl, FooterInfo>,
+    warnings: &mut Vec<String>,
+) -> Cow<'a, SourceTable> {
+    const KEY: &str = "dlm.files_missing_num_records";
+    let needs = |c: &Commit| {
+        c.summary.contains_key(KEY)
+            && c.files_added
+                .iter()
+                .any(|f| f.record_count == 0 && footers.contains_key(&f.key))
+    };
+    if !t.commits.iter().any(needs) {
+        return Cow::Borrowed(t);
+    }
+    let mut out = t.clone();
+    let mut patched = 0usize;
+    for c in out.commits.iter_mut().filter(|c| c.summary.contains_key(KEY)) {
+        for f in c.files_added.iter_mut().filter(|f| f.record_count == 0) {
+            if let Some(ft) = footers.get(&f.key) {
+                f.record_count = ft.num_rows;
+                patched += 1;
+            }
+        }
+    }
+    warnings.push(format!(
+        "{patched} data file(s) have no numRecords in the source log; their record counts come from the Parquet footer"
+    ));
+    Cow::Owned(out)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_table(
     key: TableKey,
     input: &PlannerInput,
@@ -283,12 +410,14 @@ fn plan_table(
     existing: &HashSet<&str>,
     taken: &mut HashSet<String>,
     opts: &PlannerOptions,
+    now: TimestampMicros,
     report: &mut PlanReport,
 ) -> Result<TableOutcome> {
-    let t = &input.table;
     let label = format!("{}.{}", input.target_schema, input.target_table);
     let mut warnings: Vec<String> = Vec::new();
     let mut refuse: Vec<String> = Vec::new();
+    let history = opts.history != HistoryPolicy::Latest;
+    let t: &SourceTable = &patch_record_counts(&input.table, &input.footers, &mut warnings);
 
     if existing.contains(label.as_str()) {
         refuse.push(format!(
@@ -340,94 +469,75 @@ fn plan_table(
     warnings.extend(type_notes);
     let idx = FieldIndex::build(t);
 
-    // The latest-state commit.
-    let commit = match t.commits.len() {
-        0 => None,
-        1 => Some(&t.commits[0]),
-        n => {
-            refuse.push(format!(
-                "the latest history policy expects one latest-state commit, the reader gave {n}"
-            ));
-            None
+    // Timeline entries: one latest-state entry, or the replayed history.
+    let entries: Vec<Entry> = if history {
+        if t.commits.is_empty() {
+            vec![]
+        } else {
+            match plan_history(&t.commits, &opts.history) {
+                Ok(h) => {
+                    warnings.extend(h.notes);
+                    h.entries
+                }
+                Err(DeleteIssue::Refuse(r)) => {
+                    refuse.push(r);
+                    vec![]
+                }
+                Err(DeleteIssue::Fatal(e)) => return Err(e),
+            }
         }
+    } else {
+        latest_entry(t, &mut refuse)?.into_iter().collect()
     };
-    let files = commit.map(|c| c.files_added.as_slice()).unwrap_or(&[]);
-    if let Some(c) = commit {
-        if !c.files_removed.is_empty() {
-            refuse.push(format!(
-                "the latest-state commit removes {} files; it should only add the live ones",
-                c.files_removed.len()
-            ));
-        }
-    }
 
-    // Per-file checks (tier 1 invariants the planner can see).
-    let mut record_counts: HashMap<&ObjectUrl, u64> = HashMap::new();
-    for f in files {
-        if record_counts.insert(&f.key, f.record_count).is_some() {
-            refuse.push(format!("data file {} is listed twice", f.key));
-        }
-        if f.format != FileFormat::Parquet {
-            refuse.push(rewrite_or_refuse(&RewriteReason::NonParquet(format!(
-                "{} is {:?}",
-                f.key, f.format
-            ))));
-            continue;
-        }
-        if let dlm_model::table::ColumnBinding::NeedsRewrite(r) = &f.binding {
-            refuse.push(rewrite_or_refuse(r));
-            continue;
-        }
-        let Some(footer) = input.footers.get(&f.key) else {
-            refuse.push(format!("no Parquet footer was read for {}", f.key));
-            continue;
-        };
-        if footer.num_rows != f.record_count {
-            refuse.push(format!(
-                "data file {}: footer has {} rows but the source metadata says {}",
-                f.key, footer.num_rows, f.record_count
-            ));
-        }
-        if footer.file_size != f.size {
-            refuse.push(format!(
-                "data file {}: footer read saw {} bytes but the source metadata says {}",
-                f.key, footer.file_size, f.size
-            ));
-        }
-        if let Some(spec) = t.specs.get(&f.spec) {
-            if f.partition.len() != spec.fields.len() {
-                refuse.push(format!(
-                    "data file {}: partition tuple has {} values but spec {} has {} fields",
-                    f.key,
-                    f.partition.len(),
-                    f.spec.0,
-                    spec.fields.len()
-                ));
+    // Schemas of historical entries.
+    if history {
+        let mut checked = BTreeSet::new();
+        for e in &entries {
+            if !checked.insert(e.schema) || e.schema == t.current_schema {
+                continue;
+            }
+            match t.schemas.get(&e.schema) {
+                None => refuse.push(format!(
+                    "source commit {} uses schema {}, which is not among the table's schemas",
+                    e.source_id(),
+                    e.schema.0
+                )),
+                Some(s) => {
+                    let dups = duplicate_field_ids(s);
+                    if !dups.is_empty() {
+                        refuse.push(format!("field ids repeat in schema {}: {dups:?}", s.id.0));
+                    }
+                    for u in unsupported_types(s) {
+                        refuse.push(rewrite_or_refuse(&RewriteReason::UnsupportedType(format!(
+                            "{u} (schema {})",
+                            s.id.0
+                        ))));
+                    }
+                }
             }
         }
     }
 
+    // Per-file checks (tier 1 invariants the planner can see).
+    for e in &entries {
+        let mut seen: HashSet<&ObjectUrl> = HashSet::new();
+        for f in &e.added {
+            if !seen.insert(&f.key) {
+                refuse.push(format!("data file {} is listed twice", f.key));
+            }
+            check_file(t, f, &input.footers, &mut refuse);
+        }
+    }
+
     // Partition specs.
-    let used: BTreeSet<SpecId> = files.iter().map(|f| f.spec).collect();
+    let used: BTreeSet<SpecId> = entries.iter().flat_map(|e| e.added.iter().map(|f| f.spec)).collect();
     let reduced = match reduce_specs(t, &used, &idx.live, features) {
         Ok(r) => r,
         Err(e) => {
             refuse.push(e);
             ReducedSpecs::default()
         }
-    };
-
-    // Deletes.
-    let delete_plan = match commit {
-        Some(c) => match plan_deletes(&c.deletes, &record_counts) {
-            Ok(p) => p,
-            Err(DeleteIssue::Refuse(r)) => {
-                refuse.push(r);
-                DeletePlan::default()
-            }
-            Err(DeleteIssue::Fatal(e)) => return Err(e),
-        },
-        None => DeletePlan::default(),
     };
 
     // Stats and table options.
@@ -456,39 +566,43 @@ fn plan_table(
 
     // Files.
     let mut name_maps = NameMaps::default();
-    let mut planned_files: Vec<PlannedFile> = Vec::new();
+    let mut planned: Vec<Vec<PlannedFile>> = Vec::with_capacity(entries.len());
     if refuse.is_empty() {
-        for f in files {
-            let footer = &input.footers[&f.key];
-            let eff = match effective_binding(f, footer, t.fallback_name_map.as_ref()) {
-                Ok(e) => e,
-                Err(r) => {
-                    refuse.push(r);
-                    continue;
+        for e in &entries {
+            let mut files = Vec::with_capacity(e.added.len());
+            for f in &e.added {
+                let footer = &input.footers[&f.key];
+                let eff = match effective_binding(f, footer, t.fallback_name_map.as_ref()) {
+                    Ok(e) => e,
+                    Err(r) => {
+                        refuse.push(r);
+                        continue;
+                    }
+                };
+                let name_map = match eff {
+                    Effective::FieldIds => None,
+                    Effective::ByName(m) => Some(name_maps.intern(m)),
+                };
+                let (raw, capped) = file_stats(footer, eff, &idx, &policy);
+                if let Some(src) = &f.stats {
+                    let d = disagreements(&raw, src);
+                    if !d.is_empty() {
+                        warnings.push(format!(
+                            "footer and source stats disagree for {} ({}); flag it for a full parity scan",
+                            f.key,
+                            d.join("; ")
+                        ));
+                    }
                 }
-            };
-            let name_map = match eff {
-                Effective::FieldIds => None,
-                Effective::ByName(m) => Some(name_maps.intern(m)),
-            };
-            let (raw, capped) = file_stats(footer, eff, &idx, &policy);
-            if let Some(src) = &f.stats {
-                let d = disagreements(&raw, src);
-                if !d.is_empty() {
-                    warnings.push(format!(
-                        "footer and source stats disagree for {} ({}); flag it for a full parity scan",
-                        f.key,
-                        d.join("; ")
-                    ));
-                }
+                files.push(PlannedFile {
+                    file: f.clone(),
+                    footer: Some(footer.clone()),
+                    partition_spec: reduced.index_of.get(&f.spec).copied().flatten(),
+                    name_map,
+                    column_stats: capped,
+                });
             }
-            planned_files.push(PlannedFile {
-                file: f.clone(),
-                footer: Some(footer.clone()),
-                partition_spec: reduced.index_of.get(&f.spec).copied().flatten(),
-                name_map,
-                column_stats: capped,
-            });
+            planned.push(files);
         }
     }
 
@@ -497,7 +611,7 @@ fn plan_table(
         warnings.extend(policy.warnings.iter().cloned());
         Route::MetadataOnly
     } else {
-        planned_files.clear();
+        planned.clear();
         name_maps = NameMaps::default();
         Route::Refuse(refuse.join("; "))
     };
@@ -505,44 +619,146 @@ fn plan_table(
         report.warnings.push(format!("{label}: {w}"));
     }
 
-    let source_id = commit
-        .map(|c| c.source_id.clone())
-        .or_else(|| {
-            t.refs
-                .iter()
-                .find(|r| r.kind == RefKind::Main)
-                .map(|r| r.source_id.clone())
-        })
-        .unwrap_or_else(|| "empty".to_string());
+    // Refs: main is replayed; the others are kept for the ledger only.
+    let migrated: HashSet<&str> = entries.iter().map(Entry::source_id).collect();
+    let mut refs_at: HashMap<&str, Vec<String>> = HashMap::new();
+    for r in &t.refs {
+        if r.kind == RefKind::Main {
+            continue;
+        }
+        let at = if migrated.contains(r.source_id.as_str()) {
+            refs_at.entry(r.source_id.as_str()).or_default().push(r.name.clone());
+            format!("points at migrated source state {}", r.source_id)
+        } else {
+            format!("points at source state {}, which was not migrated", r.source_id)
+        };
+        let why = match r.kind {
+            RefKind::Tag => format!(
+                "tag '{}' {at}; DuckLake {} has no tags (they arrive with spec 2.0), so it lives only in the ledger",
+                r.name, features.spec
+            ),
+            _ => format!(
+                "branch '{}' {at}; DuckLake {} has no branches (spec 2.0), so it is not replayed",
+                r.name, features.spec
+            ),
+        };
+        report.dropped_refs.push((key, r.clone(), why));
+    }
 
-    let file_count = planned_files.len() as u64;
-    let mut changes = Vec::new();
+    let empty_source_id = || {
+        t.refs
+            .iter()
+            .find(|r| r.kind == RefKind::Main)
+            .map(|r| r.source_id.clone())
+            .unwrap_or_else(|| "empty".to_string())
+    };
+
+    let mut file_count = 0u64;
+    let mut max_live_files = 0u64;
+    let mut changes: Vec<ChangeItem> = Vec::new();
     if route == Route::MetadataOnly {
-        let ranges = chunk_ranges(planned_files.len(), opts.caps.import_chunk_files);
-        let mut chunk_of: HashMap<ObjectUrl, usize> = HashMap::new();
-        let mut it = planned_files.into_iter();
-        for (ci, r) in ranges.iter().enumerate() {
-            let chunk_files: Vec<PlannedFile> = it.by_ref().take(r.len()).collect();
-            for f in &chunk_files {
-                chunk_of.insert(f.file.key.clone(), ci);
+        let mut live = 0u64;
+        let mut prev_columns: Option<Vec<PlannedColumn>> = None;
+        let n_entries = entries.len().max(1);
+        let mut entries_it = entries.iter();
+        let mut planned_it = planned.into_iter();
+        for ei in 0..n_entries {
+            let (entry, files) = match (entries_it.next(), planned_it.next()) {
+                (Some(e), Some(f)) => (Some(e), f),
+                _ => (None, Vec::new()),
+            };
+            let source_id = entry.map(|e| e.source_id().to_string()).unwrap_or_else(empty_source_id);
+            let entry_columns = if history {
+                let cols = entry
+                    .and_then(|e| t.schemas.get(&e.schema))
+                    .map(live_columns)
+                    .unwrap_or_else(|| columns.clone());
+                let changed = prev_columns.as_ref() != Some(&cols);
+                prev_columns = Some(cols.clone());
+                changed.then_some(cols)
+            } else {
+                None
+            };
+            live += files.len() as u64;
+            live = live.saturating_sub(entry.map(|e| e.ended.len() as u64).unwrap_or(0));
+            max_live_files = max_live_files.max(live);
+            file_count += files.len() as u64;
+            let committed_at = match entry {
+                Some(e) if history => e.committed_at,
+                _ => now,
+            };
+            let ranges = chunk_ranges(files.len(), opts.caps.import_chunk_files);
+            let first = changes.len();
+            let mut chunk_of: HashMap<ObjectUrl, usize> = HashMap::new();
+            let mut it = files.into_iter();
+            for (ci, r) in ranges.iter().enumerate() {
+                let chunk_files: Vec<PlannedFile> = it.by_ref().take(r.len()).collect();
+                for f in &chunk_files {
+                    chunk_of.insert(f.file.key.clone(), ci);
+                }
+                changes.push(ChangeItem {
+                    change: TableChange {
+                        table: key,
+                        create_table: ei == 0 && ci == 0,
+                        source_id: source_id.clone(),
+                        files_added: chunk_files,
+                        files_ended: vec![],
+                        deletes: vec![],
+                        deletes_cleared: vec![],
+                        columns: if ci == 0 { entry_columns.clone() } else { None },
+                    },
+                    committed_at,
+                    chunk: ci,
+                    chunks: ranges.len(),
+                    source_ids: entry.map(|e| e.source_ids.clone()).unwrap_or_default(),
+                    source_committed_at: entry.map(|e| e.committed_at),
+                    base: ei == 0,
+                    refs: refs_at.get(source_id.as_str()).cloned().unwrap_or_default(),
+                    schema_only: false,
+                });
             }
-            changes.push(TableChange {
-                table: key,
-                create_table: ci == 0,
-                source_id: source_id.clone(),
-                files_added: chunk_files,
-                files_ended: vec![],
-                deletes: vec![],
-                deletes_cleared: vec![],
+            let last = changes.len() - 1;
+            if let Some(e) = entry {
+                // Deletes go with their target's chunk (or the last chunk
+                // for files already registered); ends and clears last.
+                for d in &e.deletes {
+                    let ci = chunk_of.get(&d.target).map(|c| first + c).unwrap_or(last);
+                    changes[ci].change.deletes.push(d.clone());
+                }
+                changes[last].change.files_ended = e.ended.clone();
+                changes[last].change.deletes_cleared = e.cleared.clone();
+            }
+        }
+        // A schema change after the last kept commit (Iceberg ALTER without
+        // a snapshot) becomes a schema-only change, so the table ends in
+        // its current schema.
+        if history && prev_columns.as_ref().is_some_and(|c| *c != columns) {
+            let last = changes.last().expect("history has a change");
+            let source_id = last.change.source_id.clone();
+            changes.push(ChangeItem {
+                change: TableChange {
+                    table: key,
+                    create_table: false,
+                    source_id: source_id.clone(),
+                    files_added: vec![],
+                    files_ended: vec![],
+                    deletes: vec![],
+                    deletes_cleared: vec![],
+                    columns: Some(columns.clone()),
+                },
+                committed_at: last.committed_at,
+                chunk: 0,
+                chunks: 1,
+                source_ids: vec![source_id],
+                source_committed_at: last.source_committed_at,
+                base: false,
+                refs: vec![],
+                schema_only: true,
             });
-        }
-        for d in delete_plan.deletes {
-            let ci = chunk_of.get(&d.target).copied().unwrap_or(0);
-            changes[ci].deletes.push(d);
-        }
-        for c in delete_plan.cleared {
-            let ci = chunk_of.get(&c).copied().unwrap_or(0);
-            changes[ci].deletes_cleared.push(c);
+            report.warnings.push(format!(
+                "{label}: the current schema {} differs from the last kept commit's; a schema-only snapshot follows it",
+                t.current_schema.0
+            ));
         }
     }
 
@@ -566,13 +782,94 @@ fn plan_table(
         route,
         options,
         refs: t.refs.clone(),
-        source_watermark: commit.map(|c| c.source_id.clone()),
+        source_watermark: entries.last().map(|e| e.source_id().to_string()),
     };
     Ok(TableOutcome {
         plan,
         changes,
         file_count,
+        max_live_files,
         live_leaves: policy.live_leaves.len() as u64,
-        source_committed_at: commit.map(|c| c.committed_at),
     })
+}
+
+/// The `latest` policy: the reader's one synthetic latest-state commit as a
+/// single base entry.
+fn latest_entry(t: &SourceTable, refuse: &mut Vec<String>) -> Result<Option<Entry>> {
+    let commit = match t.commits.len() {
+        0 => return Ok(None),
+        1 => &t.commits[0],
+        n => {
+            refuse.push(format!(
+                "the latest history policy expects one latest-state commit, the reader gave {n}"
+            ));
+            return Ok(None);
+        }
+    };
+    if !commit.files_removed.is_empty() {
+        refuse.push(format!(
+            "the latest-state commit removes {} files; it should only add the live ones",
+            commit.files_removed.len()
+        ));
+    }
+    let record_counts: HashMap<&ObjectUrl, u64> = commit.files_added.iter().map(|f| (&f.key, f.record_count)).collect();
+    let delete_plan = match plan_deletes(&commit.deletes, &record_counts) {
+        Ok(p) => p,
+        Err(DeleteIssue::Refuse(r)) => {
+            refuse.push(r);
+            DeletePlan::default()
+        }
+        Err(DeleteIssue::Fatal(e)) => return Err(e),
+    };
+    Ok(Some(Entry {
+        committed_at: commit.committed_at,
+        source_ids: vec![commit.source_id.clone()],
+        schema: commit.schema,
+        added: commit.files_added.clone(),
+        ended: vec![],
+        deletes: delete_plan.deletes,
+        cleared: delete_plan.cleared,
+    }))
+}
+
+/// Tier 1 checks for one data file the plan registers.
+fn check_file(t: &SourceTable, f: &DataFile, footers: &HashMap<ObjectUrl, FooterInfo>, refuse: &mut Vec<String>) {
+    if f.format != FileFormat::Parquet {
+        refuse.push(rewrite_or_refuse(&RewriteReason::NonParquet(format!(
+            "{} is {:?}",
+            f.key, f.format
+        ))));
+        return;
+    }
+    if let dlm_model::table::ColumnBinding::NeedsRewrite(r) = &f.binding {
+        refuse.push(rewrite_or_refuse(r));
+        return;
+    }
+    let Some(footer) = footers.get(&f.key) else {
+        refuse.push(format!("no Parquet footer was read for {}", f.key));
+        return;
+    };
+    if footer.num_rows != f.record_count {
+        refuse.push(format!(
+            "data file {}: footer has {} rows but the source metadata says {}",
+            f.key, footer.num_rows, f.record_count
+        ));
+    }
+    if footer.file_size != f.size {
+        refuse.push(format!(
+            "data file {}: footer read saw {} bytes but the source metadata says {}",
+            f.key, footer.file_size, f.size
+        ));
+    }
+    if let Some(spec) = t.specs.get(&f.spec)
+        && f.partition.len() != spec.fields.len()
+    {
+        refuse.push(format!(
+            "data file {}: partition tuple has {} values but spec {} has {} fields",
+            f.key,
+            f.partition.len(),
+            f.spec.0,
+            spec.fields.len()
+        ));
+    }
 }

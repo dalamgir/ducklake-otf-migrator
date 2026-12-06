@@ -170,10 +170,20 @@ pub enum SourceReader {
         location: String,
         metadata: Option<String>,
     },
+    /// The source as of one source commit (tier 4): Iceberg snapshot id or
+    /// Delta version. Iceberg reads through `iceberg_scan(...,
+    /// snapshot_from_id => id)` when the extension loads, everything else
+    /// through the reference reader's `--as-of`.
+    AsOf {
+        format: SourceFormat,
+        location: String,
+        metadata: Option<String>,
+        source_id: String,
+    },
 }
 
 /// `scripts/reference_reader.py` (stream S5-toolchain). Interface:
-/// `--format <iceberg|delta|hudi|hive> --location <url> [--metadata <url>] --out <file.parquet>`.
+/// `--format <iceberg|delta|hudi|hive> --location <url> [--metadata <url>] [--as-of <id>] --out <file.parquet>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceReader {
     pub python: PathBuf,
@@ -227,11 +237,26 @@ impl ReferenceReader {
         metadata: Option<&str>,
         out: &std::path::Path,
     ) -> Result<()> {
+        self.materialise_as_of(format, location, metadata, None, out).await
+    }
+
+    /// Like [`ReferenceReader::materialise`], at a source id (Iceberg
+    /// snapshot id, Delta version) when `as_of` is given.
+    pub async fn materialise_as_of(
+        &self,
+        format: SourceFormat,
+        location: &str,
+        metadata: Option<&str>,
+        as_of: Option<&str>,
+        out: &std::path::Path,
+    ) -> Result<()> {
+        let mut args = Self::args(format, location, metadata, out);
+        if let Some(v) = as_of {
+            args.insert(args.len() - 2, "--as-of".into());
+            args.insert(args.len() - 2, v.to_string());
+        }
         let mut cmd = tokio::process::Command::new(&self.python);
-        cmd.arg("-I")
-            .arg(&self.script)
-            .args(Self::args(format, location, metadata, out))
-            .kill_on_drop(true);
+        cmd.arg("-I").arg(&self.script).args(args).kill_on_drop(true);
         let res = tokio::time::timeout(self.timeout, cmd.output())
             .await
             .map_err(|_| DlmError::Validation("reference reader timed out".into()))?
@@ -611,6 +636,38 @@ async fn resolve_source(cfg: &ParityConfig, src: &SourceReader) -> Result<Resolv
             rr.materialise(*format, location, metadata.as_deref(), &out).await?;
             Ok(ResolvedSource {
                 name: format!("reference_reader:{format}"),
+                setup: vec![],
+                relation: format!("read_parquet({})", sql_str(&out.display().to_string())),
+                _tmp: Some(tmp),
+            })
+        }
+        SourceReader::AsOf {
+            format,
+            location,
+            metadata,
+            source_id,
+        } => {
+            if *format == SourceFormat::Iceberg
+                && let Ok(id) = source_id.parse::<i64>()
+                && cfg.duckdb.probe(&script(&cfg.setup_sql, &[], "LOAD iceberg")).await
+            {
+                let target = metadata.as_deref().unwrap_or(location);
+                return Ok(r(
+                    format!("iceberg_scan@{source_id}"),
+                    vec!["LOAD iceberg;".into()],
+                    format!(
+                        "iceberg_scan({}, snapshot_from_id => {id})",
+                        sql_str(&duckdb_path(target))
+                    ),
+                ));
+            }
+            let rr = cfg.reference.clone().unwrap_or_else(ReferenceReader::from_env);
+            let tmp = tempfile::tempdir()?;
+            let out = tmp.path().join("source.parquet");
+            rr.materialise_as_of(*format, location, metadata.as_deref(), Some(source_id), &out)
+                .await?;
+            Ok(ResolvedSource {
+                name: format!("reference_reader:{format}@{source_id}"),
                 setup: vec![],
                 relation: format!("read_parquet({})", sql_str(&out.display().to_string())),
                 _tmp: Some(tmp),

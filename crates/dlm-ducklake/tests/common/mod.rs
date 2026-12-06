@@ -295,6 +295,7 @@ pub fn change(table: u32, create: bool) -> TableChange {
         files_ended: Vec::new(),
         deletes: Vec::new(),
         deletes_cleared: Vec::new(),
+        columns: None,
     }
 }
 

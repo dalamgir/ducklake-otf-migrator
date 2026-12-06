@@ -70,6 +70,8 @@ pub struct TablePlan {
     /// Field ids from historical schemas that are no longer live. Written as
     /// column rows that begin and end at the table's first snapshot, so
     /// DuckLake's GetNextColumnId stays above every id present in old files.
+    /// (With history, an id live in the first change's `columns` gets its own
+    /// row there instead, ended when a later change drops it.)
     pub reserved_columns: Vec<PlannedColumn>,
     pub partition_specs: Vec<PlannedPartitionSpec>,
     /// Shared name maps, referenced by index from `PlannedFile::name_map`.
@@ -150,6 +152,14 @@ pub struct TableChange {
     pub deletes: Vec<PlannedDelete>,
     /// Data files whose deletes are cleared without replacement.
     pub deletes_cleared: Vec<ObjectUrl>,
+    /// The table's live column tree after this change, when it differs from
+    /// the previous change's (history plans: columns added, dropped, renamed
+    /// or retyped between source commits). On a `create_table` change it is
+    /// the table's first schema; `None` there means `TablePlan::columns`.
+    /// The writer ends the column rows that are gone or changed and begins
+    /// the new ones at this snapshot (`altered_table:`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<PlannedColumn>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,6 +223,10 @@ pub struct PlanReport {
     pub warnings: Vec<String>,
     /// Files seen but not registered (Hive `_SUCCESS`, temp dirs, ...).
     pub excluded_files: Vec<ObjectUrl>,
+    /// Non-main refs (branches, tags) not migrated as DuckLake objects, with
+    /// the reason. They stay in `TablePlan::refs` for the ledger.
+    #[serde(default)]
+    pub dropped_refs: Vec<(TableKey, SourceRef, String)>,
 }
 
 /// What the target catalog can express. Provided by the writer's spec
