@@ -29,6 +29,9 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# Stream S2 (dlm-ducklake catalog writer)
+rusqlite = { version = "0.43", features = ["bundled"] }
+parquet = { version = "60", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
