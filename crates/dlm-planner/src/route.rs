@@ -39,9 +39,9 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
         BlockerKind::HiveAcid => {
             Disposition::RewriteCandidate(RewriteReason::KeyBasedDeletes(format!("Hive ACID deltas ({detail})")))
         }
-        BlockerKind::EqualityDeletes => {
-            Disposition::Refuse(format!("equality deletes ({detail}) arrive in milestone 4"))
-        }
+        // Metadata-only equality deletes arrive in milestone 4; until then a
+        // rewrite through iceberg_scan (which applies them) can migrate the table.
+        BlockerKind::EqualityDeletes => Disposition::RewriteCandidate(equality_reason(detail)),
         BlockerKind::Encrypted => Disposition::Refuse(format!("encrypted table: {detail}")),
         BlockerKind::UnsupportedFormatVersion => Disposition::Refuse(format!("unsupported format version: {detail}")),
         BlockerKind::CatalogManaged => Disposition::Refuse(format!("catalog-managed table: {detail}")),
@@ -49,11 +49,17 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
     }
 }
 
-/// Milestone 2 hook: decide between `Route::Rewrite` and refusal for tables
-/// whose only obstacles a rewrite could solve. In milestone 1 there is no
-/// rewrite executor, so this always refuses.
+/// The rewrite reason for equality deletes (metadata-only support is milestone 4).
+pub(crate) fn equality_reason(detail: &str) -> RewriteReason {
+    RewriteReason::KeyBasedDeletes(format!(
+        "equality deletes ({detail}); metadata-only support arrives in milestone 4"
+    ))
+}
+
+/// The refusal for a table a rewrite could migrate when the plan doesn't
+/// allow rewrites (`PlannerOptions::rewrite` is false).
 pub(crate) fn rewrite_or_refuse(reason: &RewriteReason) -> String {
-    format!("{reason} (the rewrite path arrives in milestone 2)")
+    format!("{reason} (needs the milestone 2 rewrite path, which this plan doesn't enable)")
 }
 
 #[cfg(test)]

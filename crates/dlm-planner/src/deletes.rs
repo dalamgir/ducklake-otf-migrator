@@ -3,7 +3,7 @@
 use dlm_model::DlmError;
 use dlm_model::ids::ObjectUrl;
 use dlm_model::plan::PlannedDelete;
-use dlm_model::table::DeleteChange;
+use dlm_model::table::{DeleteChange, RewriteReason};
 use std::collections::HashMap;
 
 #[derive(Debug, Default)]
@@ -19,6 +19,9 @@ pub(crate) enum DeleteIssue {
     Refuse(String),
     /// The pipeline handed the planner something it must resolve first.
     Fatal(DlmError),
+    /// Not expressible metadata-only, but a rewrite (which reads through a
+    /// reader that applies these deletes) can migrate the table.
+    Rewrite(RewriteReason),
 }
 
 /// Group `changes` (in commit order) per target data file. `record_counts`
@@ -29,7 +32,7 @@ pub(crate) enum DeleteIssue {
 /// * `Clear` drops what was accumulated for the target and records it in
 ///   `cleared`; a later `Positions` on it starts a fresh set.
 /// * `PositionFile` must have been split by `dlm-deletes` before planning.
-/// * `Equality` (milestone 4) and `KeyBased` (rewrite, milestone 2) refuse.
+/// * `Equality` (milestone 4) and `KeyBased` route the table to a rewrite.
 pub(crate) fn plan_deletes(
     changes: &[DeleteChange],
     record_counts: &HashMap<&ObjectUrl, u64>,
@@ -85,14 +88,12 @@ pub(crate) fn plan_deletes(
                 ))));
             }
             DeleteChange::Equality { file, .. } => {
-                return Err(DeleteIssue::Refuse(format!(
-                    "equality delete file {file}: equality deletes arrive in milestone 4"
-                )));
+                return Err(DeleteIssue::Rewrite(crate::route::equality_reason(&format!(
+                    "equality delete file {file}"
+                ))));
             }
             DeleteChange::KeyBased { reason } => {
-                return Err(DeleteIssue::Refuse(format!(
-                    "key-based deletes ({reason}) need a rewrite, which arrives in milestone 2"
-                )));
+                return Err(DeleteIssue::Rewrite(reason.clone()));
             }
         }
     }
@@ -207,7 +208,7 @@ mod tests {
             sequence_number: 1,
             scope: dlm_model::table::PartitionScope::Global,
         };
-        assert!(matches!(plan_deletes(&[eq], &rc), Err(DeleteIssue::Refuse(_))));
+        assert!(matches!(plan_deletes(&[eq], &rc), Err(DeleteIssue::Rewrite(_))));
     }
 
     #[test]

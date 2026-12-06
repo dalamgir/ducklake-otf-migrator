@@ -569,3 +569,79 @@ fn several_commits_under_latest_refuse() {
     let p = run(vec![input(t, "s", "c")]);
     assert!(matches!(&p.tables[0].route, Route::Refuse(r) if r.contains("one latest-state commit")));
 }
+
+#[test]
+fn rewrite_option_routes_rewritable_tables() {
+    let mut orc = table_with_files("o", 2);
+    orc.blockers
+        .push(Blocker::table(BlockerKind::NonParquetFiles, "2 ORC files"));
+    for f in &mut orc.commits[0].files_added {
+        f.format = FileFormat::Orc;
+    }
+    let mut eq = table_with_files("e", 1);
+    eq.commits[0].deletes = vec![DeleteChange::Equality {
+        file: url("s3://b/wh/e/data/eq.parquet"),
+        file_size: 10,
+        record_count: 1,
+        equality_ids: vec![dlm_model::schema::FieldId(1)],
+        sequence_number: 3,
+        scope: PartitionScope::Global,
+    }];
+    let mut weird = table_with_files("w", 1);
+    weird
+        .blockers
+        .push(Blocker::table(BlockerKind::NonParquetFiles, "avro"));
+    weird
+        .schemas
+        .get_mut(&weird.current_schema)
+        .unwrap()
+        .fields
+        .push(Field::new(
+            3,
+            "weird",
+            DataType::Unsupported {
+                name: "interval_ym".into(),
+            },
+            true,
+        ));
+    let plain = table_with_files("p", 1);
+    let inputs = || {
+        vec![
+            input(orc.clone(), "s", "o"),
+            input(eq.clone(), "s", "e"),
+            input(weird.clone(), "s", "w"),
+            input(plain.clone(), "s", "p"),
+        ]
+    };
+
+    // Off (default): refused, with the reason.
+    let p = run(inputs());
+    assert!(matches!(&table(&p, "o").route, Route::Refuse(r) if r.contains("ORC")));
+    assert!(matches!(&table(&p, "e").route, Route::Refuse(r) if r.contains("milestone 4")));
+
+    // On: routed, specs kept, no planned snapshots for rewrite tables.
+    let mut o = opts();
+    o.rewrite = true;
+    let p = plan(inputs(), &features(), &usage(), &o).unwrap();
+    let ot = table(&p, "o");
+    assert!(
+        matches!(&ot.route, Route::Rewrite(RewriteReason::NonParquet(_))),
+        "{:?}",
+        ot.route
+    );
+    assert!(!ot.columns.is_empty());
+    assert!(matches!(
+        &table(&p, "e").route,
+        Route::Rewrite(RewriteReason::KeyBasedDeletes(r)) if r.contains("equality")
+    ));
+    // A type DuckLake can't store refuses even with rewrites on.
+    assert!(matches!(&table(&p, "w").route, Route::Refuse(r) if r.contains("interval_ym")));
+    assert_eq!(table(&p, "p").route, Route::MetadataOnly);
+    let keys: Vec<TableKey> = p
+        .snapshots
+        .iter()
+        .flat_map(|s| s.changes.iter().map(|c| c.table))
+        .collect();
+    assert_eq!(keys, vec![table(&p, "p").key]);
+    assert!(p.report.warnings.iter().any(|w| w.contains("routed to rewrite")));
+}

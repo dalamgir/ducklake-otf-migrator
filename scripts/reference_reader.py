@@ -2,7 +2,7 @@
 """Read a source table's current state with an independent reference library and write it
 to one Parquet file, for comparing against what DuckDB reads from the migrated DuckLake table.
 
-  /opt/dlm-venv/bin/python scripts/reference_reader.py --format iceberg|delta|hudi|hive \
+  /opt/dlm-venv/bin/python scripts/reference_reader.py --format iceberg|delta|hudi|hive|orc \
       --location <url-or-path> [--metadata <metadata.json>] [--partitions <json>] --out <file.parquet>
 
 Readers (all apply deletes as part of the scan):
@@ -12,6 +12,8 @@ Readers (all apply deletes as part of the scan):
            highest vN.metadata.json / NNNNN-*.metadata.json under metadata/ is used.
   delta    deltalake (delta-rs) DeltaTable latest version.
   hudi     hudi-rs (`hudi` package) snapshot read.
+  orc      pyarrow.dataset over ORC files (a file or a directory); --partitions as for hive.
+           Used by dlm-rewrite to stage ORC tables as Parquet (DuckDB has no ORC reader here).
   hive     pyarrow.dataset over Parquet; --partitions is JSON (inline or a file path):
            {"flavor": "hive", "fields": [{"name": "dt", "type": "date"}, ...]}
            or a list of fields. Types: string, int, bigint/long, smallint, tinyint, boolean,
@@ -169,7 +171,7 @@ def hive_type(t: str) -> pa.DataType:
     return _TYPES[t]
 
 
-def read_hive(args) -> pa.Table:
+def read_hive(args, file_format: str = "parquet") -> pa.Table:
     import pyarrow.dataset as ds
 
     partitioning = None
@@ -186,9 +188,13 @@ def read_hive(args) -> pa.Table:
         partitioning = ds.partitioning(schema, flavor="hive")
     path = local_path(args.location)
     src = path if path is not None else args.location
-    dataset = ds.dataset(src, format="parquet", partitioning=partitioning,
+    dataset = ds.dataset(src, format=file_format, partitioning=partitioning,
                          exclude_invalid_files=True, ignore_prefixes=[".", "_"])
     return dataset.to_table()
+
+
+def read_orc(args) -> pa.Table:
+    return read_hive(args, file_format="orc")
 
 
 # ----------------------------------------------------------------------------- output
@@ -222,7 +228,7 @@ def normalise(table: pa.Table) -> pa.Table:
     return table if schema.equals(table.schema) else table.cast(schema)
 
 
-READERS = {"iceberg": read_iceberg, "delta": read_delta, "hudi": read_hudi, "hive": read_hive}
+READERS = {"iceberg": read_iceberg, "delta": read_delta, "hudi": read_hudi, "hive": read_hive, "orc": read_orc}
 
 
 def main() -> int:

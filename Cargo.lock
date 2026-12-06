@@ -1555,7 +1555,20 @@ dependencies = [
 name = "dlm-rewrite"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
+ "dlm-ducklake",
  "dlm-model",
+ "dlm-planner",
+ "dlm-source-delta",
+ "dlm-source-iceberg",
+ "dlm-storage",
+ "dlm-validate",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
