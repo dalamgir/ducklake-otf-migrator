@@ -615,6 +615,9 @@ name = "dlm-planner"
 version = "0.0.1"
 dependencies = [
  "dlm-model",
+ "roaring",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
