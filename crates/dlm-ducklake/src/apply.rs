@@ -28,6 +28,7 @@ use crate::encode::{
     compare, has_bounds, normalize, parse_timestamp, parse_value, render_value, requires_value_comparison,
     snapshot_time_text,
 };
+use crate::options::{apply_catalog_options, is_global_only, normalize_catalog_option, parse_interval};
 use crate::prepare::has_catalog_indexes;
 use crate::spec::{CatalogTable, Row};
 use dlm_model::footer::ColumnStats;
@@ -103,6 +104,10 @@ pub struct ApplyReport {
     pub retries: u32,
     /// `schema.table` -> DuckLake table_id, for every table touched.
     pub table_ids: BTreeMap<String, i64>,
+    /// Global options set from the plan's `catalog_options` (and any
+    /// global-only key found among table options).
+    #[serde(default)]
+    pub catalog_options: Vec<crate::options::OptionOutcome>,
     pub warnings: Vec<String>,
 }
 
@@ -161,6 +166,10 @@ pub async fn apply(
             ));
         }
     }
+    // Global options first, in their own transaction: they are not
+    // snapshot-versioned (ducklake_metadata has no snapshot columns).
+    let catalog_options = merged_catalog_options(plan)?;
+    report.catalog_options = apply_catalog_options(conn.backend.as_mut(), &catalog_options).await?;
     let first_ordinal = first_ordinal_per_table(plan);
     let committed = committed_ordinals(conn.backend.as_mut(), plan.plan_id).await?;
 
@@ -198,6 +207,29 @@ pub async fn apply(
         }
     }
     Ok(report)
+}
+
+/// The plan's catalog options plus global-only keys (`expire_older_than`,
+/// `delete_older_than`) a table plan carries: DuckLake refuses those per
+/// table, so they are lifted to the catalog. Per key the longest window wins.
+fn merged_catalog_options(plan: &MigrationPlan) -> Result<BTreeMap<String, String>> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let table_globals = plan
+        .tables
+        .iter()
+        .flat_map(|t| t.options.iter())
+        .filter(|(k, _)| is_global_only(k));
+    for (key, value) in plan.catalog_options.iter().chain(table_globals) {
+        let (key, value) = normalize_catalog_option(key, value)?;
+        let len = |v: &str| parse_interval(v).map(|i| i.total_micros()).unwrap_or(i128::MIN);
+        match out.get(&key) {
+            Some(prev) if len(prev) >= len(&value) => {}
+            _ => {
+                out.insert(key, value);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn first_ordinal_per_table(plan: &MigrationPlan) -> HashMap<TableKey, u64> {
@@ -1719,6 +1751,10 @@ fn register_delete(
 fn write_table_options(batch: &mut Batch, tp: &TablePlan, table_id: i64, created: bool, report: &mut ApplyReport) {
     for (key, value) in &tp.options {
         let key_l = key.to_ascii_lowercase();
+        if is_global_only(&key_l) {
+            // Lifted to a global option by `merged_catalog_options`.
+            continue;
+        }
         match normalize_option(&key_l, value) {
             Ok(v) => {
                 if !created {

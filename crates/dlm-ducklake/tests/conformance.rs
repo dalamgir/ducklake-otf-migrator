@@ -342,3 +342,111 @@ async fn ddl_bootstrap_matches_extension() {
         assert_eq!(catalog_shape(&ddl).await, catalog_shape(&ext).await);
     }
 }
+
+/// A one-table, one-file plan with `catalog_options`.
+fn options_plan(data: &Path, src: &Path, catalog: &[(&str, &str)], table: &[(&str, &str)]) -> MigrationPlan {
+    let root = src.join("opt_t");
+    let f = root.join("f0.parquet");
+    let footer = simple_file(&f, &[1, 2], true);
+    let mut t = table_plan(
+        0,
+        "main",
+        "opt_t",
+        &root,
+        vec![col(1, "id", DataType::Int64), col(2, "name", DataType::String)],
+    );
+    t.options = table.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut c = change(0, true);
+    c.files_added.push(planned_file(&f, footer, BTreeMap::new()));
+    let mut p = plan(data, vec![t], vec![snapshot(0, 1_600_000_000_000, vec![c])]);
+    p.catalog_options = catalog.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    p
+}
+
+/// `ducklake_options('lake')` rows for the rollback windows, as
+/// `name,value,scope,scope_entry`.
+async fn window_options(bin: &Path, config: &CatalogConfig) -> Vec<String> {
+    let sql = format!(
+        ".mode csv\n.headers off\n{}\nSELECT option_name, value, scope, coalesce(scope_entry, '') FROM ducklake_options('lake') \
+         WHERE option_name IN ('expire_older_than', 'delete_older_than') ORDER BY ALL;\n",
+        attach_sql(config, "lake", None, None)
+    );
+    run_duckdb_sql(bin, &sql, None)
+        .await
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The plan's `catalog_options` become global options the extension reads
+/// back with `ducklake_options`, never shortening a longer existing window;
+/// a global-only key among table options is lifted to the catalog too.
+#[tokio::test]
+async fn catalog_options_are_global_minimums() {
+    let Some(bin) = duckdb() else { return };
+    let mut backends = vec![None];
+    if std::env::var("DLM_TEST_PG").is_ok() {
+        backends.push(Some(()));
+    } else {
+        eprintln!("note: DLM_TEST_PG is unset; the Postgres variant is skipped");
+    }
+    for pg in backends {
+        // (preset expire_older_than, expected after apply)
+        for (preset, expected) in [
+            (None, "14 days"),
+            (Some("1 month"), "1 month"),
+            (Some("2 days"), "14 days"),
+            (Some("336:00:00"), "336:00:00"),
+        ] {
+            let (dir, data, src) = tmp();
+            let config = match pg {
+                None => CatalogConfig::parse(&format!("sqlite:{}", dir.path().join("c.sqlite").display()), None),
+                Some(()) => CatalogConfig::parse(
+                    &format!("postgres:{}", std::env::var("DLM_TEST_PG").unwrap()),
+                    Some(&format!("o_{}", uuid::Uuid::new_v4().simple())),
+                ),
+            }
+            .unwrap();
+            bootstrap_with_duckdb(&bin, &config, data.to_str().unwrap(), SpecVersion::V1_1)
+                .await
+                .unwrap();
+            if let Some(v) = preset {
+                let sql = format!(
+                    "{}\nCALL ducklake_set_option('lake', 'expire_older_than', '{v}');\n",
+                    attach_sql(&config, "lake", None, None)
+                );
+                run_duckdb_sql(&bin, &sql, None).await.unwrap();
+            }
+            let p = options_plan(
+                &data,
+                &src,
+                &[("expire_older_than", "14 days")],
+                &[("delete_older_than", "3 days"), ("auto_compact", "false")],
+            );
+            let mut conn = CatalogConnection::open(config.clone()).await.unwrap();
+            prepare_catalog(&mut conn).await.unwrap();
+            let report = apply(&p, &mut conn, &StubDeleteWriter, &opts()).await.unwrap();
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+            assert_eq!(report.catalog_options.len(), 2, "{:?}", report.catalog_options);
+            assert_eq!(
+                window_options(&bin, &config).await,
+                [
+                    "delete_older_than,3 days,GLOBAL,".to_string(),
+                    format!("expire_older_than,{expected},GLOBAL,"),
+                ],
+                "preset {preset:?}"
+            );
+            // Re-applying is a no-op for the options.
+            apply(&p, &mut conn, &StubDeleteWriter, &opts()).await.unwrap();
+            assert_eq!(window_options(&bin, &config).await.len(), 2);
+            // The table option still lands per table.
+            let sql = format!(
+                ".mode csv\n.headers off\n{}\nSELECT option_name, value, scope, scope_entry FROM ducklake_options('lake') WHERE scope = 'TABLE';\n",
+                attach_sql(&config, "lake", None, None)
+            );
+            let out = run_duckdb_sql(&bin, &sql, None).await.unwrap();
+            assert_eq!(out.trim(), "auto_compact,false,TABLE,main.opt_t");
+        }
+    }
+}
