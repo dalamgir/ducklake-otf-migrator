@@ -10,3 +10,14 @@ publish = false
 [dependencies]
 dlm-model = { path = "../dlm-model" }
 dlm-ducklake = { path = "../dlm-ducklake" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+uuid = { workspace = true }
+tokio-postgres = { workspace = true }
+
+[lints]
+workspace = true
