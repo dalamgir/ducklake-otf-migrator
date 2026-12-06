@@ -14,7 +14,12 @@
 //! * re-emitted files can't be destroyed by the source's GC.
 //!
 //! Entry points: [`materialize`], [`split_position_file`],
-//! [`resolve_position_files`] and [`DuckLakeDeleteWriter`].
+//! [`resolve_position_files`], [`resolve_equality_deletes`] and
+//! [`DuckLakeDeleteWriter`].
+//!
+//! Pipeline order: reader -> [`resolve_position_files`] ->
+//! [`resolve_equality_deletes`] -> footers -> planner -> apply (with
+//! [`DuckLakeDeleteWriter`]).
 
 pub mod delta;
 pub mod dv;
@@ -24,6 +29,10 @@ mod resolve;
 mod writer;
 
 pub use resolve::{DropReason, DroppedPositions, ResolveReport, resolve_position_files, resolve_position_files_from};
+pub use equality::{
+    EqualityContext, EqualityIndex, EqualityOptions, EqualityReport, LoadedEqualityDelete, ScanResult,
+    UnresolvedEquality, load_equality_delete, resolve_equality_deletes,
+};
 pub use writer::{DuckLakeDeleteWriter, delete_file_name, encode_delete_parquet};
 
 use dlm_model::Result;

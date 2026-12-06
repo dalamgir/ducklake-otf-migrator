@@ -22,6 +22,13 @@ parquet = { workspace = true, features = ["arrow", "snap"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# W2-eqdel: the v2_equality_deletes fixture test runs the whole pipeline
+# (reader -> resolve -> plan -> apply -> tier 3).
+dlm-source-iceberg = { path = "../dlm-source-iceberg" }
+dlm-parquet = { path = "../dlm-parquet" }
+dlm-planner = { path = "../dlm-planner" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-validate = { path = "../dlm-validate" }
 tokio = { workspace = true }
 tempfile = { workspace = true }
 serde_json = { workspace = true }
