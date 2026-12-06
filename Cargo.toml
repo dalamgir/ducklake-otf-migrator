@@ -29,6 +29,9 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# S3 (Iceberg reader): spec types only; bytes are fetched through dlm-storage.
+iceberg = { version = "0.11", default-features = false }
+flate2 = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

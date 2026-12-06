@@ -10,3 +10,17 @@ publish = false
 [dependencies]
 dlm-model = { path = "../dlm-model" }
 dlm-storage = { path = "../dlm-storage" }
+iceberg = { workspace = true }
+async-trait = { workspace = true }
+futures-util = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+bytes = { workspace = true }
+flate2 = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
