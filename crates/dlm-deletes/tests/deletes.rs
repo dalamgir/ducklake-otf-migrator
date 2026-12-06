@@ -634,6 +634,21 @@ async fn delta_dv_table_with_dv_small() {
         .await
         .unwrap();
     assert_eq!(positions(&got), [0, 9]);
+    // A `p` descriptor is URI-encoded: a copy under "my dv dir" is named
+    // ".../my%20dv%20dir/..." in the log and found by decoding once.
+    let dir = tempfile::tempdir().unwrap();
+    let spaced = dir.path().join("my dv dir");
+    std::fs::create_dir_all(&spaced).unwrap();
+    std::fs::copy(
+        root.join("deletion_vector_61d16c75-6994-46b7-a15b-8b538852e50e.bin"),
+        spaced.join("dv 1.bin"),
+    )
+    .unwrap();
+    let encoded = format!("file://{}/my%20dv%20dir/dv%201.bin", dir.path().display());
+    let got = materialize(&storage, &delta_dv(&root, "p", &encoded, Some(1), 36, 2), &t)
+        .await
+        .unwrap();
+    assert_eq!(positions(&got), [0, 9]);
     // Size and cardinality mismatches.
     let e = materialize(
         &storage,
