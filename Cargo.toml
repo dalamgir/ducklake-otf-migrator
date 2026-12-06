@@ -39,6 +39,8 @@ crc32fast = "1.5"
 # S3 (Iceberg reader): spec types only; bytes are fetched through dlm-storage.
 iceberg = { version = "0.11", default-features = false }
 flate2 = "1"
+# Stream S2 (dlm-ducklake catalog writer)
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
