@@ -20,6 +20,10 @@ futures-util = "0.3"
 rand = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+async-trait = "0.1"
+roaring = "0.10"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
