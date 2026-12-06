@@ -51,6 +51,35 @@ if [[ ! -f /opt/pq18/lib/libpq.so.5 ]]; then
     done)
 fi
 
+# 3b. --iceberg: avro's vendored avro-c wants `find_package(jansson CONFIG)`, which Ubuntu's
+# libjansson-dev does not provide; build jansson 2.14.1 statically.
+if [[ $WITH_ICEBERG == 1 ]]; then
+  if command -v apt-get >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q liblzma-dev libsnappy-dev libzstd-dev libbz2-dev >/dev/null
+  fi
+  if [[ ! -f /opt/jansson/lib/cmake/jansson/janssonConfig.cmake ]]; then
+    [[ -d "$SRC/deps/jansson" ]] || git clone --depth 1 -b v2.14.1 \
+      https://github.com/akheron/jansson.git "$SRC/deps/jansson"
+    cmake -G Ninja -S "$SRC/deps/jansson" -B "$SRC/deps/jansson/build" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DJANSSON_BUILD_DOCS=OFF -DJANSSON_EXAMPLES=OFF \
+      -DJANSSON_WITHOUT_TESTS=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX=/opt/jansson
+    ninja -C "$SRC/deps/jansson/build" install
+  fi
+  # avro-c prefers zstd::libzstd_static; Ubuntu's libzstd.a is not PIC and breaks the
+  # libduckdb.so link, so provide a PIC static zstd 1.5.7 first on the prefix path.
+  if [[ ! -f /opt/zstd-pic/lib/cmake/zstd/zstdConfig.cmake ]]; then
+    [[ -d "$SRC/deps/zstd" ]] || git clone --depth 1 -b v1.5.7 \
+      https://github.com/facebook/zstd.git "$SRC/deps/zstd"
+    cmake -G Ninja -S "$SRC/deps/zstd/build/cmake" -B "$SRC/deps/zstd/b" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_STATIC=ON \
+      -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/opt/zstd-pic
+    ninja -C "$SRC/deps/zstd/b" install
+  fi
+  EXTRA_PREFIX="/opt/jansson;/opt/zstd-pic${EXTRA_PREFIX:+;$EXTRA_PREFIX}"
+  # Explicit *_DIR so a CMake cache from an earlier configure cannot keep the system zstd.
+  EXT_FLAGS_EXTRA="-Dzstd_DIR=/opt/zstd-pic/lib/cmake/zstd -Djansson_DIR=/opt/jansson/lib/cmake/jansson ${EXT_FLAGS_EXTRA:-}"
+fi
+
 # 4. DuckLake + DuckDB.
 if [[ ! -d "$SRC/ducklake" ]]; then
   git clone -b v2.0-cyanoptera https://github.com/duckdb/ducklake.git "$SRC/ducklake"

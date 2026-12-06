@@ -75,3 +75,11 @@ matches Spark's row count and `sum(id)` on every table except:
 - delta/schema_evolution: delta-rs rejects the `typeWidening-preview` reader feature (exit 2).
 
 Hudi has no fixtures yet (no Spark Hudi bundle here); the hudi-rs path is untested.
+
+DuckDB `iceberg_scan` (toolchain `bin/duckdb`, duckdb-iceberg f979b5b) matches Spark's row count
+and `sum(id)` on all 11 Iceberg fixtures, including `v2_equality_deletes` and `v3_dv`, so it is
+the cross-check where pyiceberg can't read a table:
+
+```sh
+$DLM_DUCKDB_BIN -csv -c "SELECT count(*), sum(id) FROM iceberg_scan('$DLM_ICEBERG_FIXTURES/v3_dv')"
+```
