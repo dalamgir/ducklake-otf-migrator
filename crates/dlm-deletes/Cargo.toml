@@ -10,3 +10,21 @@ publish = false
 [dependencies]
 dlm-model = { path = "../dlm-model" }
 dlm-storage = { path = "../dlm-storage" }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+crc32fast = { workspace = true }
+futures-util = { workspace = true }
+roaring = { workspace = true }
+uuid = { workspace = true }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+parquet = { workspace = true, features = ["arrow", "snap"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
