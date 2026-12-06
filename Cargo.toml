@@ -85,3 +85,12 @@ unsafe_code = "forbid"
 
 [profile.release]
 debug = 1
+
+# Keep debug builds small: the workspace pulls in iceberg, delta-kernel, hudi
+# (DataFusion, Lance) and the AWS SDK, and full debuginfo for all of them fills
+# small CI and dev disks.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
