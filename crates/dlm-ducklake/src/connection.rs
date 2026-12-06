@@ -110,7 +110,7 @@ fn password_of(dsn: &str) -> Option<String> {
 }
 
 /// key=value pairs of a libpq DSN (values may be single-quoted).
-fn dsn_pairs(dsn: &str) -> Vec<(String, String)> {
+pub(crate) fn dsn_pairs(dsn: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut chars = dsn.chars().peekable();
     loop {

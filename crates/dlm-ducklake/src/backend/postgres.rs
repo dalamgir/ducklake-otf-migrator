@@ -6,6 +6,7 @@
 //! session objects of the migrator's own connection: no catalog table is
 //! ever created or dropped (M0: drops leak stats rows).
 
+use super::tls::{SslMode, split_tls_params};
 use super::{BackendKind, CatalogBackend, ColumnInfo, InsertOutcome, SqlRow, SqlValue, catalog_err, quote_ident};
 use async_trait::async_trait;
 use dlm_model::{DlmError, Result};
@@ -13,6 +14,7 @@ use futures_util::pin_mut;
 use tokio_postgres::binary_copy::BinaryCopyInWriter;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Client, NoTls};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Advisory lock key that serialises migrator commits on one catalog
 /// database: the first 8 bytes of "dlm-lake" as a big-endian i64.
@@ -29,17 +31,30 @@ pub struct PostgresBackend {
 
 impl PostgresBackend {
     /// Connect with a libpq DSN or `postgres://` URL. `metadata_schema`
-    /// defaults to the connection's `current_schema()`.
+    /// defaults to the connection's `current_schema()`. TLS follows the
+    /// DSN's `sslmode` (default `prefer`) and `sslrootcert`, as libpq does
+    /// (see [`super::tls`]).
     pub async fn connect(dsn: &str, metadata_schema: Option<&str>) -> Result<Self> {
-        let (client, connection) = tokio_postgres::connect(dsn, NoTls)
-            .await
+        let (rest, tls) = split_tls_params(dsn)?;
+        let mut config: tokio_postgres::Config = rest
+            .parse()
             // tokio-postgres errors never echo the password.
-            .map_err(|e| catalog_err("connecting to Postgres", e))?;
-        let handle = tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!("postgres catalog connection closed: {e}");
-            }
-        });
+            .map_err(|e| catalog_err("parsing the Postgres DSN", e))?;
+        config.ssl_mode(tls.tokio_mode());
+        let (client, handle) = if tls.mode == SslMode::Disable {
+            let (client, connection) = config
+                .connect(NoTls)
+                .await
+                .map_err(|e| catalog_err("connecting to Postgres", e))?;
+            (client, tokio::spawn(drive(connection)))
+        } else {
+            let connector = MakeRustlsConnect::new(tls.client_config()?);
+            let (client, connection) = config
+                .connect(connector)
+                .await
+                .map_err(|e| catalog_err(&format!("connecting to Postgres (sslmode={:?})", tls.mode), e))?;
+            (client, tokio::spawn(drive(connection)))
+        };
         client
             .batch_execute("SET TIME ZONE 'UTC'")
             .await
@@ -63,6 +78,16 @@ impl PostgresBackend {
 
     pub fn schema(&self) -> &str {
         &self.schema
+    }
+}
+
+async fn drive<S, T>(connection: tokio_postgres::Connection<S, T>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    if let Err(e) = connection.await {
+        tracing::warn!("postgres catalog connection closed: {e}");
     }
 }
 

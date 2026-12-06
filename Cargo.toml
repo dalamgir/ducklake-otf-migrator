@@ -40,6 +40,12 @@ crc32fast = "1.5"
 iceberg = { version = "0.11", default-features = false }
 flate2 = "1"
 # Stream S2 (dlm-ducklake catalog writer)
+# W2-fixups (dlm-ducklake Postgres TLS): rustls on aws-lc-rs, the provider object_store already
+# compiles; system roots via rustls-native-certs, Mozilla roots via webpki-roots.
+tokio-postgres-rustls = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "logging"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 # S5-validate: catalog invariant checks on SQLite catalogs
 rusqlite = { version = "0.43", features = ["bundled"] }
 # S6 (Delta reader): delta-kernel-rs 0.31.0 with arrow 60 / object_store 0.14 (same
