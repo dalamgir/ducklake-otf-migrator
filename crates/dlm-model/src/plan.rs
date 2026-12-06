@@ -44,6 +44,12 @@ pub struct MigrationPlan {
     /// In commit order. Each becomes exactly one DuckLake snapshot.
     pub snapshots: Vec<PlannedSnapshot>,
     pub report: PlanReport,
+    /// Catalog-scoped DuckLake options the writer sets on apply (e.g.
+    /// `expire_older_than`, which DuckLake only accepts globally:
+    /// ducklake_util.cpp ValidateConfigOptionScope). Each value is a
+    /// minimum: the writer must not shorten a longer existing setting.
+    #[serde(default)]
+    pub catalog_options: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
