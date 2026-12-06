@@ -29,6 +29,11 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# S6 (Delta reader): delta-kernel-rs 0.31.0 with arrow 60 / object_store 0.14 (same
+# object_store as dlm-storage, same arrow as iceberg-rust 0.10). The default engine moved to its
+# own crate in 0.31 and isn't on crates.io yet, so both come from the v0.31.0 git tag.
+delta_kernel = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "internal-api"] }
+delta_kernel_default_engine = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "rustls"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

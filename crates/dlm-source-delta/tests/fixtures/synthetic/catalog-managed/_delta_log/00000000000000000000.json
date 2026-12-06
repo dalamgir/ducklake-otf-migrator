@@ -1,0 +1,4 @@
+{"commitInfo":{"timestamp":1700000000500,"inCommitTimestamp":1700000000000,"operation":"CREATE TABLE"}}
+{"protocol":{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["catalogManaged"],"writerFeatures":["catalogManaged","inCommitTimestamp"]}}
+{"metaData":{"id":"cm-table","format":{"provider":"parquet","options":{}},"schemaString":"{\"type\": \"struct\", \"fields\": [{\"name\": \"id\", \"type\": \"long\", \"nullable\": true, \"metadata\": {}}, {\"name\": \"ts\", \"type\": \"timestamp\", \"nullable\": true, \"metadata\": {}}]}","partitionColumns":[],"configuration":{"delta.enableInCommitTimestamps":"true"},"createdTime":1700000000000}}
+{"add":{"path":"part-0.parquet","partitionValues":{},"size":1000,"modificationTime":1700000000000,"dataChange":true,"stats":"{\"numRecords\": 3, \"minValues\": {\"id\": 1, \"ts\": \"2024-01-01T00:00:00.000Z\"}, \"maxValues\": {\"id\": 3, \"ts\": \"2024-01-02T00:00:00.000-08:00\"}, \"nullCount\": {\"id\": 0, \"ts\": 1}}"}}

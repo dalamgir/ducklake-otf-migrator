@@ -1,0 +1,5 @@
+Hand-written Delta logs (no data files) for reader tests, written for this
+project (dlm-source-delta): an in-commit-timestamp table (ict), a
+catalogManaged table (catalog-managed), and a table with identity/generated
+columns and a CHECK constraint (lost-features). The data files they name do
+not exist; the reader never reads data files.

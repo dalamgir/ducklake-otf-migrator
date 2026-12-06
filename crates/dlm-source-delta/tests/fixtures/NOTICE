@@ -1,0 +1,19 @@
+Test fixtures - provenance
+==========================
+
+These Delta tables are copied verbatim (_delta_log, checkpoints, Parquet data
+files and deletion vectors) from the projects below, all Apache License 2.0
+(full texts in licenses/). They are used only as test data.
+
+delta-io/   delta-io/delta golden tables
+            (connectors/golden-tables/src/main/resources/golden/), via
+            bmsuisse/delta2ducklake tests/fixtures/delta-io (its NOTICE pins
+            delta-io/delta commit 0b74571e1fd5df480a27f71defc0333b8e81e01a).
+            License: licenses/delta-io-delta-LICENSE.txt
+delta-rs/   delta-io/delta-rs test tables (crates/test/tests/data), via
+            bmsuisse/delta2ducklake tests/fixtures/delta-rs (delta-rs commit
+            3f562682c5a9dd55693b7f7bbd2a2f749fdf38e5).
+            License: licenses/delta-io-delta-rs-LICENSE.txt
+kernel/     delta-io/delta-kernel-rs v0.31.0, kernel/tests/data.
+            License: licenses/delta-kernel-rs-LICENSE.txt
+synthetic/  written for this project; see synthetic/NOTICE.
