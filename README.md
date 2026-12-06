@@ -13,7 +13,9 @@ architecture"). This repository follows its milestone plan; see
 ## Status
 
 Milestone 0 (scale envelope). The workspace skeleton exists and the catalog
-load test runs. No source readers or catalog writer yet.
+load test has run; see [docs/loadtest/RESULTS.md](docs/loadtest/RESULTS.md)
+for the envelope and the provisional planner caps. No source readers or
+catalog writer yet.
 
 ## Layout
 

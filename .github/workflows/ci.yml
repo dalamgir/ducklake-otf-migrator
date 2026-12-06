@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: lake
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: load test smoke run
+        run: |
+          cargo run --release -p dlm-loadtest -- run \
+            --pg-dsn "host=127.0.0.1 port=5432 user=postgres dbname=lake" \
+            --tables 50 --dropped-tables 10 --columns 8 --stats-columns 4 \
+            --files 5000 --ended-files 500 --snapshots 500 --runs 2 --with-indexes --out /tmp/lt
