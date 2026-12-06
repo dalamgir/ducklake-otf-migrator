@@ -1,0 +1,12 @@
+[package]
+name = "dlm-parquet"
+description = "Footer-only Parquet reads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dlm-model = { path = "../dlm-model" }
+dlm-storage = { path = "../dlm-storage" }

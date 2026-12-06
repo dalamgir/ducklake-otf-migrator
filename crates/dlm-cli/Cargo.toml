@@ -1,0 +1,35 @@
+[package]
+name = "dlm-cli"
+description = "The ducklake-migrate binary"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "ducklake-migrate"
+path = "src/main.rs"
+
+[features]
+default = ["iceberg", "delta", "hudi", "hive"]
+iceberg = ["dep:dlm-source-iceberg"]
+delta = ["dep:dlm-source-delta"]
+hudi = ["dep:dlm-source-hudi"]
+hive = ["dep:dlm-source-hive"]
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+dlm-model = { path = "../dlm-model" }
+dlm-planner = { path = "../dlm-planner" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-ledger = { path = "../dlm-ledger" }
+dlm-validate = { path = "../dlm-validate" }
+dlm-rewrite = { path = "../dlm-rewrite" }
+dlm-deletes = { path = "../dlm-deletes" }
+dlm-discovery = { path = "../dlm-discovery" }
+dlm-source-iceberg = { path = "../dlm-source-iceberg", optional = true }
+dlm-source-delta = { path = "../dlm-source-delta", optional = true }
+dlm-source-hudi = { path = "../dlm-source-hudi", optional = true }
+dlm-source-hive = { path = "../dlm-source-hive", optional = true }

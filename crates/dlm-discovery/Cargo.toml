@@ -1,0 +1,12 @@
+[package]
+name = "dlm-discovery"
+description = "Lists tables from Glue, HMS, Iceberg REST, Unity or a prefix scan, and sorts each into Iceberg, Delta, Hudi or Hive by its markers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dlm-model = { path = "../dlm-model" }
+dlm-storage = { path = "../dlm-storage" }

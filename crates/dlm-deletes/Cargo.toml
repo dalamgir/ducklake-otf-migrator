@@ -1,0 +1,12 @@
+[package]
+name = "dlm-deletes"
+description = "Turns every source delete into per-data-file position sets, resolves equality deletes by scanning keys, and writes DuckLake Parquet or Puffin delete files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dlm-model = { path = "../dlm-model" }
+dlm-storage = { path = "../dlm-storage" }

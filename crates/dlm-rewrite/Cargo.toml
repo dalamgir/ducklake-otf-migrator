@@ -1,0 +1,11 @@
+[package]
+name = "dlm-rewrite"
+description = "Fallback rewrite path"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dlm-model = { path = "../dlm-model" }

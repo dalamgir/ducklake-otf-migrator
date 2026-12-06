@@ -1,0 +1,11 @@
+[package]
+name = "dlm-planner"
+description = "History policy, global timeline merge, id allocation, column binding and rewrite routing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dlm-model = { path = "../dlm-model" }

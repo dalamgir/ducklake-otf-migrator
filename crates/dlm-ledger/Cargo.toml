@@ -1,0 +1,12 @@
+[package]
+name = "dlm-ledger"
+description = "Migration state inside the catalog database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+dlm-model = { path = "../dlm-model" }
+dlm-ducklake = { path = "../dlm-ducklake" }
