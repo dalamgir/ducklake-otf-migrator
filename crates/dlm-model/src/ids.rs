@@ -52,7 +52,9 @@ impl ObjectUrl {
 
     /// Join a relative path onto a directory URL (the table root).
     pub fn join(&self, relative: &str) -> crate::Result<Self> {
-        if relative.contains("://") || relative.starts_with('/') {
+        // `file:/abs` (one slash, as Hadoop/Spark `add_files` writes it) is
+        // absolute too; `parse` normalises it.
+        if relative.contains("://") || relative.starts_with('/') || relative.starts_with("file:/") {
             return ObjectUrl::parse(relative);
         }
         let mut base = self.0.clone();
@@ -199,6 +201,10 @@ mod tests {
     #[test]
     fn join_and_relative() {
         let root = ObjectUrl::parse("s3://b/warehouse/t").unwrap();
+        assert_eq!(
+            root.join("file:/tmp/src/part-0.parquet").unwrap().as_str(),
+            "file:///tmp/src/part-0.parquet"
+        );
         let f = root.join("data/p=1/f.parquet").unwrap();
         assert_eq!(f.as_str(), "s3://b/warehouse/t/data/p=1/f.parquet");
         assert_eq!(f.relative_to(&root), Some("data/p=1/f.parquet"));

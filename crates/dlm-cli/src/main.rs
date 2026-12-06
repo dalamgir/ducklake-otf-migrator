@@ -1,51 +1,42 @@
 //! `ducklake-migrate`: discover, plan, apply, validate, guard, cutover and sync.
-//!
-//! Milestone 0 only wires up the command surface. Each subcommand reports which
-//! milestone implements it.
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
+use dlm_cli::args::{Cli, EXIT_ERROR};
+use tracing_subscriber::EnvFilter;
 
-#[derive(Parser)]
-#[command(
-    name = "ducklake-migrate",
-    version,
-    about = "Migrate Hive, Hudi, Delta and Iceberg tables to DuckLake"
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// List source tables and classify their formats.
-    Discover,
-    /// Build a migration plan and check it against the catalog caps.
-    Plan,
-    /// Apply a plan to a DuckLake catalog.
-    Apply,
-    /// Check migrated tables against an independent reader.
-    Validate,
-    /// Check that neither system's GC can delete files the other still uses.
-    Guard,
-    /// Mark validated tables as owned by DuckLake.
-    Cutover,
-    /// Incrementally sync source commits made since the last run.
-    Sync,
-    /// Print the catalog caps the planner enforces.
-    Caps,
-}
-
-fn main() -> anyhow::Result<()> {
+fn main() {
     let cli = Cli::parse();
-    let milestone = match cli.command {
-        Command::Caps => {
-            let caps = dlm_model::caps::CatalogCaps::default();
-            println!("{}", caps.describe());
-            return Ok(());
+    let default = if cli.quiet {
+        "warn"
+    } else {
+        match cli.verbose {
+            0 => "info",
+            1 => "debug",
+            _ => "trace",
         }
-        Command::Discover | Command::Plan | Command::Apply | Command::Validate => "M1",
-        Command::Guard | Command::Cutover | Command::Sync => "M5",
     };
-    anyhow::bail!("not implemented yet: this command lands in milestone {milestone}")
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .init();
+    let secret = dlm_cli::run::secret_for_errors(&cli);
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: can't start the async runtime: {e}");
+            std::process::exit(EXIT_ERROR);
+        }
+    };
+    let code = match rt.block_on(dlm_cli::run::run(cli)) {
+        Ok(code) => code,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let msg = dlm_cli::config::scrub(&msg, secret.as_deref());
+            eprintln!("error: {msg}");
+            EXIT_ERROR
+        }
+    };
+    std::process::exit(code);
 }

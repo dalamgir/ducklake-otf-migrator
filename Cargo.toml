@@ -48,6 +48,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 delta_kernel = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "internal-api"] }
 delta_kernel_default_engine = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "rustls"] }
 
+# W2-cli (CLI config file)
+toml = "0.9"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
