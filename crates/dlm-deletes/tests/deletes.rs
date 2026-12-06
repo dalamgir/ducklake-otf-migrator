@@ -895,6 +895,7 @@ async fn writer_output_reads_in_duckdb() {
         p = path.display()
     );
     let out = std::process::Command::new(bin)
+        .env_remove("AI_AGENT")
         .args(["-csv", "-c", &sql])
         .output()
         .unwrap();

@@ -168,3 +168,21 @@ pub async fn bootstrap_with_ddl(catalog: &CatalogConfig, data_path: &str, spec: 
     }
     backend.commit().await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in CLI that reports whether `AI_AGENT` reached it
+    /// (meaningful when the test process has it set, as agent shells do).
+    #[tokio::test]
+    async fn child_runs_without_ai_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("duckdb");
+        std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\necho \"agent=${AI_AGENT-unset}\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = run_duckdb_sql(&fake, "SELECT 1;", None).await.unwrap();
+        assert_eq!(out.trim(), "agent=unset");
+    }
+}
