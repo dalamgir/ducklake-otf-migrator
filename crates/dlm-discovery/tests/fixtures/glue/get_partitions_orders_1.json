@@ -1,0 +1,9 @@
+{
+  "Partitions": [
+    {"Values": ["2024-01-01", "eu"], "DatabaseName": "sales", "TableName": "orders",
+     "StorageDescriptor": {"Location": "s3://lake/sales/orders/dt=2024-01-01/region=eu", "InputFormat": "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"}},
+    {"Values": ["2024-01-02", "__HIVE_DEFAULT_PARTITION__"], "DatabaseName": "sales", "TableName": "orders",
+     "StorageDescriptor": {"Location": "s3://lake/sales/orders/dt=2024-01-02/region=__HIVE_DEFAULT_PARTITION__"}}
+  ],
+  "NextToken": "parts-page-2"
+}

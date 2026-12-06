@@ -1,0 +1,6 @@
+{
+  "Partitions": [
+    {"Values": ["2024-01-03", "us"], "DatabaseName": "sales", "TableName": "orders",
+     "StorageDescriptor": {"Location": "s3://archive/orders-2024-01-03-us"}}
+  ]
+}
