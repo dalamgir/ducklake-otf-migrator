@@ -29,6 +29,8 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# S5-validate: catalog invariant checks on SQLite catalogs
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
