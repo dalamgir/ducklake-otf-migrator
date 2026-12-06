@@ -29,6 +29,12 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# S4 (deletes): parquet/arrow 58.4 to match S1's choice (iceberg 0.11's `parquet = "^58.4"`);
+# crc32fast for Iceberg/Delta DV checksums (CRC-32 ISO-HDLC, as iceberg-rust uses).
+parquet = { version = "58.4", default-features = false }
+arrow-array = "58.4"
+arrow-schema = "58.4"
+crc32fast = "1.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
