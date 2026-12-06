@@ -23,7 +23,7 @@ pub mod iceberg;
 mod resolve;
 mod writer;
 
-pub use resolve::{DroppedPositions, ResolveReport, resolve_position_files, resolve_position_files_from};
+pub use resolve::{DropReason, DroppedPositions, ResolveReport, resolve_position_files, resolve_position_files_from};
 pub use writer::{DuckLakeDeleteWriter, delete_file_name, encode_delete_parquet};
 
 use dlm_model::Result;
