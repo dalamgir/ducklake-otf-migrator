@@ -162,7 +162,7 @@ async fn position_file_split_normalises_schemes_and_sorts() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::local();
     let f = url(&dir.path().join("del.parquet"));
-    // Unsorted, mixed s3a/s3 spellings and a percent-encoded key, plus `row`.
+    // Unsorted, mixed s3a/s3 spellings and a key containing a literal `%3D` (kept raw), plus `row`.
     let rows = [
         ("s3a://b/t/data/a.parquet", 9),
         ("s3://b/t/data/b.parquet", 4),
@@ -180,7 +180,7 @@ async fn position_file_split_normalises_schemes_and_sorts() {
         [
             "s3://b/t/data/a.parquet",
             "s3://b/t/data/b.parquet",
-            "s3://b/t/data/k=1/c.parquet"
+            "s3://b/t/data/k%3D1/c.parquet"
         ]
     );
     assert_eq!(

@@ -236,7 +236,7 @@ impl Model {
         root: &ObjectUrl,
         raw: &RawFile,
     ) -> Result<(DataFile, Option<DeleteChange>)> {
-        let key = root.join(&raw.path)?;
+        let key = root.join_uri_encoded(&raw.path)?;
         let mut partition = Vec::with_capacity(ctx.partition_cols.len());
         for (name, phys, _, ty) in &ctx.partition_cols {
             // partitionValues is keyed by physical name under column mapping
@@ -781,11 +781,11 @@ impl Loader {
         // Last action per path wins within a commit.
         let mut adds: BTreeMap<ObjectUrl, &kernel::RawAdd> = BTreeMap::new();
         for a in &rc.actions.adds {
-            adds.insert(root.join(&a.file.path)?, a);
+            adds.insert(root.join_uri_encoded(&a.file.path)?, a);
         }
         let mut removes: BTreeMap<ObjectUrl, &kernel::RawRemove> = BTreeMap::new();
         for r in &rc.actions.removes {
-            removes.insert(root.join(&r.path)?, r);
+            removes.insert(root.join_uri_encoded(&r.path)?, r);
         }
         let mut files_added = vec![];
         let mut files_removed = vec![];
@@ -878,8 +878,8 @@ impl Loader {
             .scan_files(engine.as_ref(), latest)?
             .iter()
             .flat_map(|f| {
-                let mut v = vec![root.join(&f.path).ok()];
-                v.extend(f.dv.as_ref().and_then(dv_file).map(|p| root.join(&p).ok()));
+                let mut v = vec![root.join_uri_encoded(&f.path).ok()];
+                v.extend(f.dv.as_ref().and_then(dv_file).map(|p| root.join_uri_encoded(&p).ok()));
                 v
             })
             .flatten()
@@ -891,25 +891,25 @@ impl Loader {
             map.entry(obj).or_insert(None);
         };
         for f in self.scan_files(engine.as_ref(), &base)? {
-            mark(root.join(&f.path)?, &mut removed_at);
+            mark(root.join_uri_encoded(&f.path)?, &mut removed_at);
             if let Some(p) = f.dv.as_ref().and_then(dv_file) {
-                mark(root.join(&p)?, &mut removed_at);
+                mark(root.join_uri_encoded(&p)?, &mut removed_at);
             }
         }
         for rc in read.iter().filter(|rc| rc.version > start) {
             for a in &rc.actions.adds {
-                mark(root.join(&a.file.path)?, &mut removed_at);
+                mark(root.join_uri_encoded(&a.file.path)?, &mut removed_at);
                 if let Some(p) = a.file.dv.as_ref().and_then(dv_file) {
-                    mark(root.join(&p)?, &mut removed_at);
+                    mark(root.join_uri_encoded(&p)?, &mut removed_at);
                 }
             }
             for r in &rc.actions.removes {
-                let key = root.join(&r.path)?;
+                let key = root.join_uri_encoded(&r.path)?;
                 if !live_at_end.contains(&key) {
                     removed_at.insert(key, Some(rc.version));
                 }
                 if let Some(p) = r.dv.as_ref().and_then(dv_file) {
-                    let k = root.join(&p)?;
+                    let k = root.join_uri_encoded(&p)?;
                     if !live_at_end.contains(&k) {
                         removed_at.insert(k, Some(rc.version));
                     }
@@ -963,7 +963,7 @@ impl Loader {
                         cardinality: desc.cardinality,
                     };
                     if let Some(p) = dv_file(&raw) {
-                        dvs.insert(root.join(&p)?);
+                        dvs.insert(root.join_uri_encoded(&p)?);
                     }
                 }
             }

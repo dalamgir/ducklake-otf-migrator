@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// A normalised absolute object URL: `s3://bucket/key`, `gs://`, `az://`,
-/// `abfss://`, `file:///abs/path`. `s3a://` and `s3n://` become `s3://`,
-/// percent-encoding is decoded, and duplicate slashes inside the key are kept
-/// (they are significant on object stores). Bare absolute paths become
+/// `abfss://`, `file:///abs/path`. `s3a://` and `s3n://` become `s3://`.
+/// The key is kept exactly as given: Iceberg paths and Hive object keys are
+/// raw (a Hive partition directory may literally be named `k=a%3Ab`), so no
+/// percent-decoding happens here. Formats whose paths are URI-encoded (Delta
+/// `add.path`) decode with [`ObjectUrl::join_uri_encoded`]. Bare absolute paths become
 /// `file://` URLs.
 ///
 /// Every data file and delete target is keyed by this, so an Iceberg position
@@ -36,7 +38,6 @@ impl ObjectUrl {
             "s3a" | "s3n" => "s3".to_string(),
             _ => scheme,
         };
-        let rest = percent_decode(&rest);
         if scheme == "file" {
             // file:///abs -> rest "/abs"; file://host/abs is not supported.
             let path = if rest.starts_with('/') {
@@ -59,6 +60,12 @@ impl ObjectUrl {
             base.push('/');
         }
         ObjectUrl::parse(&format!("{base}{relative}"))
+    }
+
+    /// Join a URI-encoded relative or absolute path (Delta `add.path`,
+    /// `remove.path`, DV `p` paths): percent-decoded once, then joined.
+    pub fn join_uri_encoded(&self, encoded: &str) -> crate::Result<Self> {
+        self.join(&percent_decode(encoded))
     }
 
     pub fn as_str(&self) -> &str {
@@ -171,7 +178,12 @@ mod tests {
     fn normalises_schemes_and_encoding() {
         assert_eq!(
             ObjectUrl::parse("s3a://b/k%3D1/x.parquet").unwrap().as_str(),
-            "s3://b/k=1/x.parquet"
+            "s3://b/k%3D1/x.parquet"
+        );
+        let root = ObjectUrl::parse("s3://b/t%25x").unwrap();
+        assert_eq!(
+            root.join_uri_encoded("p=a%3Ab/f.parquet").unwrap().as_str(),
+            "s3://b/t%25x/p=a:b/f.parquet"
         );
         assert_eq!(ObjectUrl::parse("s3n://b/x").unwrap().as_str(), "s3://b/x");
         assert_eq!(
