@@ -1,0 +1,571 @@
+{
+  "label": "1.1-t10000-d200000-c20-k10-f1000000-e0-s10000",
+  "started_at": "2026-12-06T19:59:05Z",
+  "postgres": "16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)",
+  "bootstrap": "Duckdb",
+  "generated": {
+    "scale": {
+      "tables": 10000,
+      "dropped_tables": 200000,
+      "columns": 20,
+      "stats_columns": 10,
+      "files": 1000000,
+      "ended_files": 0,
+      "files_per_dropped_table": 2,
+      "snapshots": 10000,
+      "skew": 1.0,
+      "seed": 42
+    },
+    "spec": "1.1",
+    "generate_secs": 18.115060728,
+    "rows_per_sec": 1349705.5498250825,
+    "latest_snapshot": 9999,
+    "largest_table": [
+      1,
+      102283
+    ],
+    "median_table": [
+      4760,
+      21
+    ],
+    "total_rows": 24449998
+  },
+  "measured": [
+    {
+      "with_indexes": false,
+      "timings": [
+        {
+          "name": "latest_snapshot",
+          "runs": 5,
+          "min_ms": 0.236022,
+          "p50_ms": 0.27963,
+          "max_ms": 0.40043,
+          "rows": 1
+        },
+        {
+          "name": "commit_read",
+          "runs": 5,
+          "min_ms": 3928.643229,
+          "p50_ms": 4327.061134,
+          "max_ms": 4684.906036,
+          "rows": 4200001
+        },
+        {
+          "name": "catalog_load_schemas",
+          "runs": 5,
+          "min_ms": 0.139229,
+          "p50_ms": 0.175436,
+          "max_ms": 0.280081,
+          "rows": 1
+        },
+        {
+          "name": "catalog_load_tables_approx",
+          "runs": 5,
+          "min_ms": 783.99118,
+          "p50_ms": 816.9731730000001,
+          "max_ms": 885.389464,
+          "rows": 200000
+        },
+        {
+          "name": "file_list_pruned[largest]",
+          "runs": 5,
+          "min_ms": 377.190288,
+          "p50_ms": 392.982712,
+          "max_ms": 398.81503699999996,
+          "rows": 1
+        },
+        {
+          "name": "file_list_all[largest]",
+          "runs": 5,
+          "min_ms": 80.361131,
+          "p50_ms": 83.043284,
+          "max_ms": 93.504481,
+          "rows": 102288
+        },
+        {
+          "name": "file_list_pruned[median]",
+          "runs": 5,
+          "min_ms": 327.851116,
+          "p50_ms": 350.888127,
+          "max_ms": 396.38348299999996,
+          "rows": 1
+        },
+        {
+          "name": "file_list_all[median]",
+          "runs": 5,
+          "min_ms": 48.385101999999996,
+          "p50_ms": 49.746500999999995,
+          "max_ms": 58.347660000000005,
+          "rows": 26
+        },
+        {
+          "name": "commit_one_file",
+          "runs": 5,
+          "min_ms": 4210.585536,
+          "p50_ms": 4477.558998,
+          "max_ms": 4550.308044,
+          "rows": 4200001
+        }
+      ],
+      "sizes": [
+        {
+          "table": "ducklake_file_column_stats",
+          "rows": 14000200,
+          "total_bytes": 1416724480
+        },
+        {
+          "table": "ducklake_column",
+          "rows": 4200000,
+          "total_bytes": 423510016
+        },
+        {
+          "table": "ducklake_table_column_stats",
+          "rows": 4200000,
+          "total_bytes": 319021056
+        },
+        {
+          "table": "ducklake_data_file",
+          "rows": 1400005,
+          "total_bytes": 240148480
+        },
+        {
+          "table": "ducklake_table",
+          "rows": 210000,
+          "total_bytes": 22257664
+        },
+        {
+          "table": "ducklake_table_stats",
+          "rows": 210000,
+          "total_bytes": 13139968
+        },
+        {
+          "table": "ducklake_schema_versions",
+          "rows": 210000,
+          "total_bytes": 10993664
+        },
+        {
+          "table": "ducklake_snapshot_changes",
+          "rows": 10005,
+          "total_bytes": 5603328
+        },
+        {
+          "table": "ducklake_snapshot",
+          "rows": 10005,
+          "total_bytes": 1335296
+        },
+        {
+          "table": "ducklake_schema",
+          "rows": 0,
+          "total_bytes": 32768
+        },
+        {
+          "table": "ducklake_metadata",
+          "rows": 0,
+          "total_bytes": 16384
+        },
+        {
+          "table": "ducklake_delete_file",
+          "rows": 0,
+          "total_bytes": 16384
+        },
+        {
+          "table": "ducklake_view_column_tag",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_column_tag",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_tag",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_sort_expression",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_file_variant_stats",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_partition_column",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_file_partition_value",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_files_scheduled_for_deletion",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_inlined_data_tables",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_column_mapping",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_name_mapping",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_view",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_macro",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_macro_impl",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_macro_parameters",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_partition_info",
+          "rows": 0,
+          "total_bytes": 0
+        },
+        {
+          "table": "ducklake_sort_info",
+          "rows": 0,
+          "total_bytes": 0
+        }
+      ]
+    },
+    {
+      "with_indexes": true,
+      "timings": [
+        {
+          "name": "latest_snapshot",
+          "runs": 5,
+          "min_ms": 0.286981,
+          "p50_ms": 0.378731,
+          "max_ms": 0.41371,
+          "rows": 1
+        },
+        {
+          "name": "commit_read",
+          "runs": 5,
+          "min_ms": 3716.09611,
+          "p50_ms": 4128.699654,
+          "max_ms": 4771.925273,
+          "rows": 4200001
+        },
+        {
+          "name": "catalog_load_schemas",
+          "runs": 5,
+          "min_ms": 0.106119,
+          "p50_ms": 0.16037300000000002,
+          "max_ms": 0.223589,
+          "rows": 1
+        },
+        {
+          "name": "catalog_load_tables_approx",
+          "runs": 5,
+          "min_ms": 668.794001,
+          "p50_ms": 742.098773,
+          "max_ms": 847.7591610000001,
+          "rows": 200000
+        },
+        {
+          "name": "file_list_pruned[largest]",
+          "runs": 5,
+          "min_ms": 111.85324,
+          "p50_ms": 127.118197,
+          "max_ms": 137.643867,
+          "rows": 1
+        },
+        {
+          "name": "file_list_all[largest]",
+          "runs": 5,
+          "min_ms": 78.53381800000001,
+          "p50_ms": 85.676777,
+          "max_ms": 108.87261,
+          "rows": 102299
+        },
+        {
+          "name": "file_list_pruned[median]",
+          "runs": 5,
+          "min_ms": 0.49362600000000006,
+          "p50_ms": 0.520336,
+          "max_ms": 1.00357,
+          "rows": 1
+        },
+        {
+          "name": "file_list_all[median]",
+          "runs": 5,
+          "min_ms": 0.3001,
+          "p50_ms": 0.349776,
+          "max_ms": 2.509064,
+          "rows": 31
+        },
+        {
+          "name": "commit_one_file",
+          "runs": 5,
+          "min_ms": 4308.474359,
+          "p50_ms": 4403.089135,
+          "max_ms": 5129.510205,
+          "rows": 4200001
+        }
+      ],
+      "sizes": [
+        {
+          "table": "ducklake_file_column_stats",
+          "rows": 13998177,
+          "total_bytes": 1985208320
+        },
+        {
+          "table": "ducklake_column",
+          "rows": 4200000,
+          "total_bytes": 456105984
+        },
+        {
+          "table": "ducklake_table_column_stats",
+          "rows": 4200000,
+          "total_bytes": 451510272
+        },
+        {
+          "table": "ducklake_data_file",
+          "rows": 1400016,
+          "total_bytes": 278962176
+        },
+        {
+          "table": "ducklake_table",
+          "rows": 210000,
+          "total_bytes": 22257664
+        },
+        {
+          "table": "ducklake_table_stats",
+          "rows": 210000,
+          "total_bytes": 17883136
+        },
+        {
+          "table": "ducklake_schema_versions",
+          "rows": 210000,
+          "total_bytes": 10993664
+        },
+        {
+          "table": "ducklake_snapshot_changes",
+          "rows": 10005,
+          "total_bytes": 5603328
+        },
+        {
+          "table": "ducklake_snapshot",
+          "rows": 10005,
+          "total_bytes": 1335296
+        },
+        {
+          "table": "ducklake_schema",
+          "rows": 0,
+          "total_bytes": 32768
+        },
+        {
+          "table": "ducklake_delete_file",
+          "rows": 0,
+          "total_bytes": 24576
+        },
+        {
+          "table": "ducklake_metadata",
+          "rows": 0,
+          "total_bytes": 16384
+        },
+        {
+          "table": "ducklake_view_column_tag",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_column_tag",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_tag",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_sort_expression",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_file_variant_stats",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_partition_column",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_file_partition_value",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_files_scheduled_for_deletion",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_inlined_data_tables",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_column_mapping",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_name_mapping",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_view",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_macro",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_macro_impl",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_macro_parameters",
+          "rows": 0,
+          "total_bytes": 8192
+        },
+        {
+          "table": "ducklake_partition_info",
+          "rows": 0,
+          "total_bytes": 0
+        },
+        {
+          "table": "ducklake_sort_info",
+          "rows": 0,
+          "total_bytes": 0
+        }
+      ]
+    }
+  ],
+  "e2e": {
+    "duckdb_version": "v2.0.0-dev1",
+    "attach_ms": 22.0,
+    "list_tables_ms": 1343.0,
+    "probes": [
+      {
+        "label": "largest",
+        "table_id": 1,
+        "live_files": 102283,
+        "with_indexes": false,
+        "insert_one_file_ms": [
+          321.0,
+          289.0,
+          342.0,
+          310.0,
+          284.0
+        ],
+        "pruned_scan_ms": [
+          7536.0,
+          7201.0,
+          8287.0,
+          7440.0,
+          7356.0
+        ]
+      },
+      {
+        "label": "median",
+        "table_id": 4760,
+        "live_files": 21,
+        "with_indexes": false,
+        "insert_one_file_ms": [
+          353.0,
+          313.0,
+          324.0,
+          319.0,
+          333.0
+        ],
+        "pruned_scan_ms": [
+          6851.0,
+          6907.0,
+          7338.0,
+          7796.0,
+          8116.0
+        ]
+      },
+      {
+        "label": "largest",
+        "table_id": 1,
+        "live_files": 102283,
+        "with_indexes": true,
+        "insert_one_file_ms": [
+          25.0,
+          28.0,
+          26.0,
+          26.0,
+          37.0
+        ],
+        "pruned_scan_ms": [
+          6775.0,
+          7211.0,
+          6693.0,
+          6590.0,
+          7175.0
+        ]
+      },
+      {
+        "label": "median",
+        "table_id": 4760,
+        "live_files": 21,
+        "with_indexes": true,
+        "insert_one_file_ms": [
+          33.0,
+          31.0,
+          29.0,
+          25.0,
+          32.0
+        ],
+        "pruned_scan_ms": [
+          6172.0,
+          6513.0,
+          6604.0,
+          6455.0,
+          6251.0
+        ]
+      }
+    ]
+  },
+  "e2e_error": null
+}
