@@ -48,6 +48,18 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 delta_kernel = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "internal-api"] }
 delta_kernel_default_engine = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "rustls"] }
 
+# W2-hudi (Hudi reader): hudi-core 0.6.0 (crates.io; arrow/parquet 59, object_store 0.13, pulls
+# lance 13 + datafusion-common 54). Default features off: no RocksDB spill tier (reads only).
+# lance-encoding/lance-file run prost-build and need `protoc`; their `protoc` feature builds a
+# vendored one (protobuf-src), so no system protoc is required. 0.6.0 is the release the
+# `hudi` 0.6 Python reference reader matches; it plans renamed `.hoodie/.schema` tables
+# (main 0.7.0-dev refuses them outright, which would defeat id-based bindings).
+hudi-core = { version = "0.6.0", default-features = false }
+lance-encoding = { version = "13", default-features = false, features = ["protoc"] }
+lance-file = { version = "13", default-features = false, features = ["protoc"] }
+# Test-only: unpack hudi-rs's zipped fixture tables (same crate hudi-rs's test crate uses).
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
