@@ -29,7 +29,8 @@ pub(crate) enum DeleteIssue {
 /// * `Clear` drops what was accumulated for the target and records it in
 ///   `cleared`; a later `Positions` on it starts a fresh set.
 /// * `PositionFile` must have been split by `dlm-deletes` before planning.
-/// * `Equality` (milestone 4) and `KeyBased` (rewrite, milestone 2) refuse.
+/// * `Equality` left unresolved by `dlm-deletes` and `KeyBased` (rewrite,
+///   milestone 2) refuse.
 pub(crate) fn plan_deletes(
     changes: &[DeleteChange],
     record_counts: &HashMap<&ObjectUrl, u64>,
@@ -86,7 +87,8 @@ pub(crate) fn plan_deletes(
             }
             DeleteChange::Equality { file, .. } => {
                 return Err(DeleteIssue::Refuse(format!(
-                    "equality delete file {file}: equality deletes arrive in milestone 4"
+                    "equality delete file {file} is unresolved: dlm_deletes::resolve_equality_deletes must turn it \
+                     into positions before planning (milestone 4)"
                 )));
             }
             DeleteChange::KeyBased { reason } => {

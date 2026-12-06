@@ -40,7 +40,10 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
             Disposition::RewriteCandidate(RewriteReason::KeyBasedDeletes(format!("Hive ACID deltas ({detail})")))
         }
         BlockerKind::EqualityDeletes => {
-            Disposition::Refuse(format!("equality deletes ({detail}) arrive in milestone 4"))
+            // dlm_deletes::resolve_equality_deletes removes this blocker when
+            // it resolves every equality delete (milestone 4); one left here
+            // means resolution failed or wasn't run.
+            Disposition::Refuse(format!("unresolved equality deletes ({detail})"))
         }
         BlockerKind::Encrypted => Disposition::Refuse(format!("encrypted table: {detail}")),
         BlockerKind::UnsupportedFormatVersion => Disposition::Refuse(format!("unsupported format version: {detail}")),
