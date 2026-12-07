@@ -28,11 +28,11 @@ pub mod iceberg;
 mod resolve;
 mod writer;
 
-pub use resolve::{DropReason, DroppedPositions, ResolveReport, resolve_position_files, resolve_position_files_from};
 pub use equality::{
     EqualityContext, EqualityIndex, EqualityOptions, EqualityReport, LoadedEqualityDelete, ScanResult,
     UnresolvedEquality, load_equality_delete, resolve_equality_deletes,
 };
+pub use resolve::{DropReason, DroppedPositions, ResolveReport, resolve_position_files, resolve_position_files_from};
 pub use writer::{DuckLakeDeleteWriter, delete_file_name, encode_delete_parquet};
 
 use dlm_model::Result;

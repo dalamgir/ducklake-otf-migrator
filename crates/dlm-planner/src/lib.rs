@@ -99,6 +99,11 @@ pub struct PlannerOptions {
     pub rewrite_delete_threshold: f64,
     /// Time used for latest-state snapshots and `created_at`; `None` = now.
     pub migration_time: Option<TimestampMicros>,
+    /// Route tables whose only obstacles a rewrite can solve (non-Parquet
+    /// files, type drift, non-`k=v` layouts, key-based or equality deletes)
+    /// to `Route::Rewrite` instead of refusing them. Rewrite tables get no
+    /// planned snapshots: `dlm-rewrite` commits its own, one per batch.
+    pub rewrite: bool,
 }
 
 impl PlannerOptions {
@@ -116,6 +121,7 @@ impl PlannerOptions {
             auto_compact: false,
             rewrite_delete_threshold: 1.0,
             migration_time: None,
+            rewrite: false,
         }
     }
 }
@@ -418,6 +424,10 @@ fn plan_table(
     let mut refuse: Vec<String> = Vec::new();
     let history = opts.history != HistoryPolicy::Latest;
     let t: &SourceTable = &patch_record_counts(&input.table, &input.footers, &mut warnings);
+    // Obstacles a rewrite can solve; they refuse unless `opts.rewrite`.
+    let mut rewrite: Vec<RewriteReason> = Vec::new();
+    // Per-file metadata-only checks (footers, sizes): irrelevant to a rewrite.
+    let mut file_refuse: Vec<String> = Vec::new();
 
     if existing.contains(label.as_str()) {
         refuse.push(format!(
@@ -434,7 +444,7 @@ fn plan_table(
             Disposition::Warn => warnings.push(format!("{:?}: {}", b.kind, b.detail)),
             Disposition::Handled => {}
             Disposition::Refuse(r) => refuse.push(r),
-            Disposition::RewriteCandidate(r) => refuse.push(rewrite_or_refuse(&r)),
+            Disposition::RewriteCandidate(r) => rewrite.push(r),
         }
     }
     for d in &t.dropped_history {
@@ -462,8 +472,9 @@ fn plan_table(
     if !dups.is_empty() {
         refuse.push(format!("field ids repeat in the current schema: {dups:?}"));
     }
+    // A type with no DuckLake equivalent can't be rewritten either.
     for u in unsupported_types(schema) {
-        refuse.push(rewrite_or_refuse(&RewriteReason::UnsupportedType(u)));
+        refuse.push(format!("unsupported type: {u}; DuckLake has no equivalent type"));
     }
     let (reserved, type_notes) = reserved_columns(t);
     warnings.extend(type_notes);
@@ -483,11 +494,15 @@ fn plan_table(
                     refuse.push(r);
                     vec![]
                 }
+                Err(DeleteIssue::Rewrite(r)) => {
+                    rewrite.push(r);
+                    vec![]
+                }
                 Err(DeleteIssue::Fatal(e)) => return Err(e),
             }
         }
     } else {
-        latest_entry(t, &mut refuse)?.into_iter().collect()
+        latest_entry(t, &mut refuse, &mut rewrite)?.into_iter().collect()
     };
 
     // Schemas of historical entries.
@@ -509,10 +524,11 @@ fn plan_table(
                         refuse.push(format!("field ids repeat in schema {}: {dups:?}", s.id.0));
                     }
                     for u in unsupported_types(s) {
-                        refuse.push(rewrite_or_refuse(&RewriteReason::UnsupportedType(format!(
-                            "{u} (schema {})",
+                        // No DuckLake equivalent: a rewrite can't help either.
+                        refuse.push(format!(
+                            "unsupported type: {u} (schema {}); DuckLake has no equivalent type",
                             s.id.0
-                        ))));
+                        ));
                     }
                 }
             }
@@ -526,7 +542,7 @@ fn plan_table(
             if !seen.insert(&f.key) {
                 refuse.push(format!("data file {} is listed twice", f.key));
             }
-            check_file(t, f, &input.footers, &mut refuse);
+            check_file(t, f, &input.footers, &mut rewrite, &mut file_refuse);
         }
     }
 
@@ -567,7 +583,7 @@ fn plan_table(
     // Files.
     let mut name_maps = NameMaps::default();
     let mut planned: Vec<Vec<PlannedFile>> = Vec::with_capacity(entries.len());
-    if refuse.is_empty() {
+    if refuse.is_empty() && rewrite.is_empty() && file_refuse.is_empty() {
         for e in &entries {
             let mut files = Vec::with_capacity(e.added.len());
             for f in &e.added {
@@ -606,11 +622,21 @@ fn plan_table(
         }
     }
 
-    let route = if refuse.is_empty() {
+    let route = if refuse.is_empty() && rewrite.is_empty() && file_refuse.is_empty() {
         warnings.extend(reduced.warnings.iter().cloned());
         warnings.extend(policy.warnings.iter().cloned());
         Route::MetadataOnly
+    } else if opts.rewrite && refuse.is_empty() && !rewrite.is_empty() {
+        // Footer checks don't matter: the rewrite reads through a reader.
+        for r in &rewrite {
+            warnings.push(format!("routed to rewrite: {r}"));
+        }
+        name_maps = NameMaps::default();
+        planned.clear();
+        Route::Rewrite(rewrite[0].clone())
     } else {
+        refuse.extend(file_refuse);
+        refuse.extend(rewrite.iter().map(rewrite_or_refuse));
         planned.clear();
         name_maps = NameMaps::default();
         Route::Refuse(refuse.join("; "))
@@ -773,7 +799,7 @@ fn plan_table(
         path: t.locator.location.as_dir(),
         columns,
         reserved_columns: reserved,
-        partition_specs: if route == Route::MetadataOnly {
+        partition_specs: if matches!(route, Route::MetadataOnly | Route::Rewrite(_)) {
             reduced.specs
         } else {
             vec![]
@@ -795,7 +821,7 @@ fn plan_table(
 
 /// The `latest` policy: the reader's one synthetic latest-state commit as a
 /// single base entry.
-fn latest_entry(t: &SourceTable, refuse: &mut Vec<String>) -> Result<Option<Entry>> {
+fn latest_entry(t: &SourceTable, refuse: &mut Vec<String>, rewrite: &mut Vec<RewriteReason>) -> Result<Option<Entry>> {
     let commit = match t.commits.len() {
         0 => return Ok(None),
         1 => &t.commits[0],
@@ -819,6 +845,10 @@ fn latest_entry(t: &SourceTable, refuse: &mut Vec<String>) -> Result<Option<Entr
             refuse.push(r);
             DeletePlan::default()
         }
+        Err(DeleteIssue::Rewrite(r)) => {
+            rewrite.push(r);
+            DeletePlan::default()
+        }
         Err(DeleteIssue::Fatal(e)) => return Err(e),
     };
     Ok(Some(Entry {
@@ -832,31 +862,36 @@ fn latest_entry(t: &SourceTable, refuse: &mut Vec<String>) -> Result<Option<Entr
     }))
 }
 
-/// Tier 1 checks for one data file the plan registers.
-fn check_file(t: &SourceTable, f: &DataFile, footers: &HashMap<ObjectUrl, FooterInfo>, refuse: &mut Vec<String>) {
+/// Tier 1 checks for one data file the plan registers. Obstacles a rewrite
+/// solves go to `rewrite`; metadata-only checks (footers, sizes, partition
+/// tuples), which don't apply to a rewrite, go to `file_refuse`.
+fn check_file(
+    t: &SourceTable,
+    f: &DataFile,
+    footers: &HashMap<ObjectUrl, FooterInfo>,
+    rewrite: &mut Vec<RewriteReason>,
+    file_refuse: &mut Vec<String>,
+) {
     if f.format != FileFormat::Parquet {
-        refuse.push(rewrite_or_refuse(&RewriteReason::NonParquet(format!(
-            "{} is {:?}",
-            f.key, f.format
-        ))));
+        rewrite.push(RewriteReason::NonParquet(format!("{} is {:?}", f.key, f.format)));
         return;
     }
     if let dlm_model::table::ColumnBinding::NeedsRewrite(r) = &f.binding {
-        refuse.push(rewrite_or_refuse(r));
+        rewrite.push(r.clone());
         return;
     }
     let Some(footer) = footers.get(&f.key) else {
-        refuse.push(format!("no Parquet footer was read for {}", f.key));
+        file_refuse.push(format!("no Parquet footer was read for {}", f.key));
         return;
     };
     if footer.num_rows != f.record_count {
-        refuse.push(format!(
+        file_refuse.push(format!(
             "data file {}: footer has {} rows but the source metadata says {}",
             f.key, footer.num_rows, f.record_count
         ));
     }
     if footer.file_size != f.size {
-        refuse.push(format!(
+        file_refuse.push(format!(
             "data file {}: footer read saw {} bytes but the source metadata says {}",
             f.key, footer.file_size, f.size
         ));
@@ -864,7 +899,7 @@ fn check_file(t: &SourceTable, f: &DataFile, footers: &HashMap<ObjectUrl, Footer
     if let Some(spec) = t.specs.get(&f.spec)
         && f.partition.len() != spec.fields.len()
     {
-        refuse.push(format!(
+        file_refuse.push(format!(
             "data file {}: partition tuple has {} values but spec {} has {} fields",
             f.key,
             f.partition.len(),

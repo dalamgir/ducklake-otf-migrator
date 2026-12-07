@@ -39,12 +39,11 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
         BlockerKind::HiveAcid => {
             Disposition::RewriteCandidate(RewriteReason::KeyBasedDeletes(format!("Hive ACID deltas ({detail})")))
         }
-        BlockerKind::EqualityDeletes => {
-            // dlm_deletes::resolve_equality_deletes removes this blocker when
-            // it resolves every equality delete (milestone 4); one left here
-            // means resolution failed or wasn't run.
-            Disposition::Refuse(format!("unresolved equality deletes ({detail})"))
-        }
+        // dlm_deletes::resolve_equality_deletes removes this blocker when it
+        // resolves every equality delete (milestone 4); one left here means
+        // resolution failed or wasn't run. A rewrite through a reader that
+        // applies them can still migrate the table (refused unless enabled).
+        BlockerKind::EqualityDeletes => Disposition::RewriteCandidate(equality_reason(detail)),
         BlockerKind::Encrypted => Disposition::Refuse(format!("encrypted table: {detail}")),
         BlockerKind::UnsupportedFormatVersion => Disposition::Refuse(format!("unsupported format version: {detail}")),
         BlockerKind::CatalogManaged => Disposition::Refuse(format!("catalog-managed table: {detail}")),
@@ -52,11 +51,19 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
     }
 }
 
-/// Milestone 2 hook: decide between `Route::Rewrite` and refusal for tables
-/// whose only obstacles a rewrite could solve. In milestone 1 there is no
-/// rewrite executor, so this always refuses.
+/// The rewrite reason for equality deletes `dlm-deletes` left unresolved
+/// (metadata-only migration needs them resolved to positions, milestone 4).
+pub(crate) fn equality_reason(detail: &str) -> RewriteReason {
+    RewriteReason::KeyBasedDeletes(format!(
+        "unresolved equality deletes ({detail}); metadata-only migration needs \
+         dlm_deletes::resolve_equality_deletes to turn them into positions (milestone 4)"
+    ))
+}
+
+/// The refusal for a table a rewrite could migrate when the plan doesn't
+/// allow rewrites (`PlannerOptions::rewrite` is false).
 pub(crate) fn rewrite_or_refuse(reason: &RewriteReason) -> String {
-    format!("{reason} (the rewrite path arrives in milestone 2)")
+    format!("{reason} (needs the milestone 2 rewrite path, which this plan doesn't enable)")
 }
 
 #[cfg(test)]

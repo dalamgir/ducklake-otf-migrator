@@ -305,16 +305,13 @@ fn apply_commit(c: &Commit, state: &mut State, w: &mut Window, ignored_removes: 
                 ))));
             }
             DeleteChange::Equality { file, .. } => {
-                return Err(DeleteIssue::Refuse(format!(
-                    "equality delete file {file} (commit {}): equality deletes arrive in milestone 4",
+                return Err(DeleteIssue::Rewrite(crate::route::equality_reason(&format!(
+                    "equality delete file {file}, commit {}",
                     c.source_id
-                )));
+                ))));
             }
             DeleteChange::KeyBased { reason } => {
-                return Err(DeleteIssue::Refuse(format!(
-                    "commit {}: key-based deletes ({reason}) need a rewrite",
-                    c.source_id
-                )));
+                return Err(DeleteIssue::Rewrite(reason.clone()));
             }
         }
     }

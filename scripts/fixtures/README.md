@@ -91,3 +91,9 @@ the cross-check where pyiceberg can't read a table:
 ```sh
 $DLM_DUCKDB_BIN -csv -c "SELECT count(*), sum(id) FROM iceberg_scan('$DLM_ICEBERG_FIXTURES/v3_dv')"
 ```
+
+## Rewrite fixtures (dlm-rewrite)
+
+`make_rewrite_fixtures.py --out <dir>` writes small ORC (pyarrow), CSV and non-`k=v` Parquet
+tables plus the expected rows as Parquet. `crates/dlm-rewrite/tests/rewrite_duckdb.rs` runs it
+into a temp dir on every test run with `$DLM_REFERENCE_PYTHON` (default `/opt/dlm-venv/bin/python`).
