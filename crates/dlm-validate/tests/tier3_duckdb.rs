@@ -221,3 +221,69 @@ async fn missing_reader_is_an_error() {
     let r = check_parity(&cfg, &lake_target(&l), &[]).await;
     assert!(matches!(r.status, TierStatus::Error(_)));
 }
+
+/// Tier 2 counts inlined data the way DuckLake does: inlined rows (minus
+/// inlined rows deleted later) and inlined deletions of file rows, on SQLite
+/// and (with `DLM_TEST_PG`) Postgres catalogs written by the extension.
+#[tokio::test]
+async fn tier2_counts_inlined_data() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    let mut catalogs = vec![(format!("sqlite:{}", d.join("cat.sqlite").display()), None)];
+    if let Ok(dsn) = std::env::var("DLM_TEST_PG") {
+        catalogs.push((
+            format!("postgres:{dsn}"),
+            Some(format!("inl_{}", uuid::Uuid::new_v4().simple())),
+        ));
+    } else {
+        eprintln!("note: DLM_TEST_PG is unset; Postgres variant skipped");
+    }
+    for (catalog, schema) in catalogs {
+        let meta = schema
+            .as_ref()
+            .map(|s| format!(", METADATA_SCHEMA '{s}'"))
+            .unwrap_or_default();
+        let data = d.join("data").join(schema.as_deref().unwrap_or("sqlite"));
+        std::fs::create_dir_all(&data).unwrap();
+        let sql = format!(
+            "ATTACH 'ducklake:{catalog}' AS l (DATA_PATH '{data}/', DATA_INLINING_ROW_LIMIT 0{meta});
+             CREATE TABLE l.main.f AS SELECT range AS id FROM range(10);
+             DETACH l;
+             ATTACH 'ducklake:{catalog}' AS l (DATA_INLINING_ROW_LIMIT 100{meta});
+             DELETE FROM l.main.f WHERE id < 3;
+             CREATE TABLE l.main.i (id INTEGER);
+             INSERT INTO l.main.i SELECT range FROM range(5);
+             INSERT INTO l.main.i SELECT range FROM range(5, 9);
+             DELETE FROM l.main.i WHERE id = 1;
+             INSERT INTO l.main.f VALUES (100), (101);
+             SELECT (SELECT count(*) FROM l.main.f) AS f, (SELECT count(*) FROM l.main.i) AS i;",
+            data = data.display(),
+        );
+        let rows = cli.query_json(&sql).await.expect("build inlined catalog");
+        assert_eq!(dlm_validate::duckdb::cell(&rows[0], "f").as_deref(), Some("9"));
+        assert_eq!(dlm_validate::duckdb::cell(&rows[0], "i").as_deref(), Some("8"));
+        let exp = |table: &str, n| TableExpectation {
+            schema: "main".into(),
+            table: table.into(),
+            expected_live_rows: Some(n),
+            reserved_column_ids: vec![],
+        };
+        let opts = Tier2Options {
+            metadata_schema: schema.clone(),
+            ..Tier2Options::default()
+        };
+        let url = catalog.clone();
+        let r = check_catalog(&url, &[exp("f", 9), exp("i", 8)], &opts).await;
+        for t in ["main.f", "main.i"] {
+            let live = r[t].checks.iter().find(|c| c.name == "live_row_count").unwrap();
+            assert!(live.passed, "{catalog} {t}: {live:#?}");
+        }
+        let live_f = r["main.f"].checks.iter().find(|c| c.name == "live_row_count").unwrap();
+        assert!(live_f.detail.contains("3 inlined deletions"), "{}", live_f.detail);
+        assert!(live_f.detail.contains("+ 2 inlined rows"), "{}", live_f.detail);
+        let r = check_catalog(&url, &[exp("i", 9)], &opts).await;
+        assert!(!r["main.i"].passed());
+    }
+}

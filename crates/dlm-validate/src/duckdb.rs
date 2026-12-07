@@ -47,7 +47,10 @@ impl DuckDbCli {
     /// with `-bail`, so the first error stops it) with stderr in the message.
     pub async fn run(&self, sql: &str) -> Result<String> {
         let mut cmd = tokio::process::Command::new(&self.bin);
-        cmd.arg("-batch")
+        // With AI_AGENT set the CLI switches to agent mode (markdown tables,
+        // JSON errors); keep the output `-json` asks for.
+        cmd.env_remove("AI_AGENT")
+            .arg("-batch")
             .arg("-bail")
             .arg("-json")
             .args(&self.extra_args)
@@ -153,5 +156,23 @@ mod tests {
         assert_eq!(cell(&rows[1], "b").as_deref(), Some("3"));
         assert!(parse_last_result("").unwrap().is_empty());
         assert!(parse_last_result("[1, 2]").is_err());
+    }
+
+    /// A stand-in CLI that reports whether `AI_AGENT` reached it. The test
+    /// is only meaningful when the test process has `AI_AGENT` set (agent
+    /// shells do); it passes either way.
+    #[tokio::test]
+    async fn child_runs_without_ai_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("duckdb");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ncat >/dev/null\necho \"[{\\\"agent\\\":\\\"${AI_AGENT-unset}\\\"}]\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rows = DuckDbCli::new(&fake).query_json("SELECT 1;").await.unwrap();
+        assert_eq!(cell(&rows[0], "agent").as_deref(), Some("unset"));
     }
 }

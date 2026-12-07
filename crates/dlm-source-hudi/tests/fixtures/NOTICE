@@ -1,0 +1,29 @@
+Test fixtures - provenance
+==========================
+
+hudi-rs/*.zip are Hudi tables from apache/hudi-rs release-0.6.0
+(5381f8527ea0046264cb703f86d1fa658d6fba78), crates/test/data, Apache License
+2.0 (licenses/apache-hudi-rs-LICENSE.txt, licenses/apache-hudi-rs-NOTICE.txt).
+They are used only as test data. Each zip holds one table directory with the
+table's files unchanged; the upstream zips' gold_data/ and __MACOSX/ entries
+were left out and the top directory renamed:
+
+  cow_v6_empty                                    sample_table/cow/v6_empty
+  cow_v6_nonpartitioned                           sample_table/cow/v6_nonpartitioned
+  cow_v6_simplekeygen_nonhivestyle                sample_table/cow/v6_simplekeygen_nonhivestyle
+  cow_v6_simplekeygen_nonhivestyle_overwritetable sample_table/cow/v6_simplekeygen_nonhivestyle_overwritetable
+  cow_v6_timebasedkeygen_nonhivestyle             sample_table/cow/v6_timebasedkeygen_nonhivestyle
+  cow_v8_complexkeygen_hivestyle                  sample_table/cow/v8_complexkeygen_hivestyle
+  cow_v8_nonpartitioned                           sample_table/cow/v8_nonpartitioned
+  cow_v8_simplekeygen_nonhivestyle                sample_table/cow/v8_simplekeygen_nonhivestyle
+  cow_v9_txns_simple_nometa                       sample_table/cow/v9_txns_simple_nometa
+  mor_v6_nonpartitioned                           sample_table/mor/parquet/v6_nonpartitioned
+  mor_v9_nonpart_3commits                         quickstart_trips_table/mor/avro/v9_mor_nonpart_3commits
+
+Hudi stores file paths relative to the table root, so the tables are
+relocatable; tests unpack them into a temp dir. Expected counts in the tests
+come from the `hudi` 0.6 Python package (hudi-rs's own reader).
+
+Spark-written Hudi 1.1 tables (v8/v9 COW, MOR with logs, compacted MOR,
+.hoodie/.schema rename) are not committed: scripts/fixtures/make_spark_fixtures.py
+--hudi writes them to $DLM_FIXTURES/hudi.

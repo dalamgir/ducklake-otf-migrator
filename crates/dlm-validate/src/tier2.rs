@@ -5,7 +5,7 @@
 //!
 //! "Live" means `end_snapshot IS NULL`, i.e. visible at the latest snapshot.
 
-use crate::catalog::{Catalog, as_bool, as_i64, as_i128, quote_str};
+use crate::catalog::{Catalog, as_bool, as_i64, as_i128, quote_ident, quote_str};
 use crate::report::{Check, Tier, TierReport};
 use dlm_model::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -197,7 +197,7 @@ async fn table_checks(cat: &Catalog, exp: &TableExpectation, opts: &Tier2Options
     };
     let mut checks = vec![Check::pass("table_exists", format!("table_id {table_id}"))];
 
-    checks.push(live_count(cat, table_id, exp).await?);
+    checks.push(live_count(cat, &present, table_id, exp).await?);
     checks.extend(column_checks(cat, &present, table_id, exp).await?);
     if present.contains("ducklake_column_mapping") && present.contains("ducklake_name_mapping") {
         checks.extend(name_map_checks(cat, table_id, opts).await?);
@@ -207,8 +207,15 @@ async fn table_checks(cat: &Catalog, exp: &TableExpectation, opts: &Tier2Options
     Ok(checks)
 }
 
-/// sum(record_count) − sum(delete_count) over live files = expected.
-async fn live_count(cat: &Catalog, table_id: i64, exp: &TableExpectation) -> Result<Check> {
+/// Live rows as DuckLake counts them (ducklake_metadata_manager.cpp
+/// `GetNetDataFileRowCountSql` + `GetNetInlinedRowCountSql`):
+/// sum(record_count) of live files − sum(delete_count) of live delete files
+/// on live files − inlined file deletions (`ducklake_inlined_delete_<id>`,
+/// rows of live files) + live inlined rows (`_ducklake_end_snapshot IS
+/// NULL`; `end_snapshot` before the 1.1 rename) in every inlined data table
+/// listed for the table in `ducklake_inlined_data_tables`. The migrator
+/// never inlines, but DuckDB writes to a migrated catalog may.
+async fn live_count(cat: &Catalog, present: &BTreeSet<String>, table_id: i64, exp: &TableExpectation) -> Result<Check> {
     let rec = cat
         .query(&format!(
             "SELECT COALESCE(SUM(record_count), 0), COUNT(*) FROM {} WHERE table_id = {table_id} AND end_snapshot IS NULL",
@@ -227,8 +234,68 @@ async fn live_count(cat: &Catalog, table_id: i64, exp: &TableExpectation) -> Res
     let records = rec.first().and_then(|r| as_i128(&r[0])).unwrap_or(0);
     let files = rec.first().and_then(|r| as_i64(&r[1])).unwrap_or(0);
     let deletes = del.first().and_then(|r| as_i128(&r[0])).unwrap_or(0);
-    let live = records - deletes;
-    let detail = format!("{files} live file(s): {records} records - {deletes} deleted = {live} live rows");
+
+    // ducklake_metadata_manager.cpp InlinedFileDeletionTableName.
+    let inlined_delete_table = format!("ducklake_inlined_delete_{table_id}");
+    let inlined_deletes = if present.contains(&inlined_delete_table) {
+        let r = cat
+            .query(&format!(
+                "SELECT COUNT(*) FROM {} del JOIN {} f ON del.file_id = f.data_file_id \
+                 WHERE f.table_id = {table_id} AND f.end_snapshot IS NULL",
+                cat.t(&quote_ident(&inlined_delete_table)),
+                cat.t("ducklake_data_file")
+            ))
+            .await?;
+        r.first().and_then(|r| as_i128(&r[0])).unwrap_or(0)
+    } else {
+        0
+    };
+
+    let mut inlined_rows = 0i128;
+    let mut inlined_tables = 0usize;
+    if present.contains("ducklake_inlined_data_tables") {
+        let names = cat
+            .query(&format!(
+                "SELECT DISTINCT table_name FROM {} WHERE table_id = {table_id}",
+                cat.t("ducklake_inlined_data_tables")
+            ))
+            .await?;
+        for name in names.into_iter().filter_map(|r| r.into_iter().next().flatten()) {
+            let qualified = cat.t(&quote_ident(&name));
+            // A table may be listed before it is created (or after it was
+            // dropped by a flush in some versions): skip missing ones.
+            if !present.contains(&name) {
+                continue;
+            }
+            let mut counted = None;
+            for end_col in ["_ducklake_end_snapshot", "end_snapshot"] {
+                if let Ok(r) = cat
+                    .query(&format!("SELECT COUNT(*) FROM {qualified} WHERE {end_col} IS NULL"))
+                    .await
+                {
+                    counted = r.first().and_then(|r| as_i128(&r[0]));
+                    break;
+                }
+            }
+            let n = counted.ok_or_else(|| {
+                dlm_model::DlmError::Validation(format!("inlined data table {name} has no end_snapshot column"))
+            })?;
+            inlined_rows += n;
+            inlined_tables += 1;
+        }
+    }
+
+    let live = records - deletes - inlined_deletes + inlined_rows;
+    let mut detail = format!("{files} live file(s): {records} records - {deletes} deleted");
+    if inlined_deletes > 0 {
+        detail.push_str(&format!(" - {inlined_deletes} inlined deletions"));
+    }
+    if inlined_tables > 0 {
+        detail.push_str(&format!(
+            " + {inlined_rows} inlined rows ({inlined_tables} inlined table(s))"
+        ));
+    }
+    detail.push_str(&format!(" = {live} live rows"));
     Ok(match exp.expected_live_rows {
         None => {
             let mut c = Check::pass("live_row_count", format!("{detail}; no expected count given"));

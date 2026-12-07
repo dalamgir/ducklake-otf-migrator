@@ -32,7 +32,8 @@ pub(crate) enum DeleteIssue {
 /// * `Clear` drops what was accumulated for the target and records it in
 ///   `cleared`; a later `Positions` on it starts a fresh set.
 /// * `PositionFile` must have been split by `dlm-deletes` before planning.
-/// * `Equality` (milestone 4) and `KeyBased` route the table to a rewrite.
+/// * `Equality` left unresolved by `dlm-deletes` and `KeyBased` route the
+///   table to a rewrite (which refuses unless `PlannerOptions::rewrite`).
 pub(crate) fn plan_deletes(
     changes: &[DeleteChange],
     record_counts: &HashMap<&ObjectUrl, u64>,

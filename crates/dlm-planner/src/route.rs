@@ -39,8 +39,10 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
         BlockerKind::HiveAcid => {
             Disposition::RewriteCandidate(RewriteReason::KeyBasedDeletes(format!("Hive ACID deltas ({detail})")))
         }
-        // Metadata-only equality deletes arrive in milestone 4; until then a
-        // rewrite through iceberg_scan (which applies them) can migrate the table.
+        // dlm_deletes::resolve_equality_deletes removes this blocker when it
+        // resolves every equality delete (milestone 4); one left here means
+        // resolution failed or wasn't run. A rewrite through a reader that
+        // applies them can still migrate the table (refused unless enabled).
         BlockerKind::EqualityDeletes => Disposition::RewriteCandidate(equality_reason(detail)),
         BlockerKind::Encrypted => Disposition::Refuse(format!("encrypted table: {detail}")),
         BlockerKind::UnsupportedFormatVersion => Disposition::Refuse(format!("unsupported format version: {detail}")),
@@ -49,10 +51,12 @@ pub(crate) fn classify(b: &Blocker) -> Disposition {
     }
 }
 
-/// The rewrite reason for equality deletes (metadata-only support is milestone 4).
+/// The rewrite reason for equality deletes `dlm-deletes` left unresolved
+/// (metadata-only migration needs them resolved to positions, milestone 4).
 pub(crate) fn equality_reason(detail: &str) -> RewriteReason {
     RewriteReason::KeyBasedDeletes(format!(
-        "equality deletes ({detail}); metadata-only support arrives in milestone 4"
+        "unresolved equality deletes ({detail}); metadata-only migration needs \
+         dlm_deletes::resolve_equality_deletes to turn them into positions (milestone 4)"
     ))
 }
 

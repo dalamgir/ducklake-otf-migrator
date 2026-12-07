@@ -7,7 +7,12 @@
 //! * `u`: `<random prefix, optional><20-char Z85 uuid>`, resolved to
 //!   `<table_root>/<prefix>/deletion_vector_<uuid>.bin`
 //!   (`decode_uuid_relative_path`, `DeletionVectorPath::relative_path`).
-//! * `p`: an absolute URL.
+//! * `p`: an absolute URL (`Url::parse` in kernel `absolute_path`).
+//!
+//! Both file forms are URIs: the kernel keeps them as `Url`s and the object
+//! store percent-decodes the path once, so `my%20dir` is the directory
+//! `my dir`. `ObjectUrl` keeps keys raw, hence
+//! [`ObjectUrl::join_uri_encoded`] here.
 //!
 //! A DV file starts with a 1-byte version (`1`), or with `PFA1` when it is an
 //! Iceberg Puffin file (kernel `validate_framing`). The blob at `offset`
@@ -30,10 +35,14 @@ const FRAMING_CHECK_WINDOW: u64 = 64 * 1024;
 pub fn dv_file_url(d: &DeltaDvDescriptor) -> Result<Option<ObjectUrl>> {
     match d.storage_type.as_str() {
         "i" => Ok(None),
+        // kernel deletion_vector.rs absolute_path: `parent.join(suffix)`
+        // for `u`, `Url::parse` for `p`; both decoded once on access.
         "u" => Ok(Some(
-            d.table_root.as_dir().join(&relative_uuid_path(&d.path_or_inline_dv)?)?,
+            d.table_root
+                .as_dir()
+                .join_uri_encoded(&relative_uuid_path(&d.path_or_inline_dv)?)?,
         )),
-        "p" => Ok(Some(ObjectUrl::parse(&d.path_or_inline_dv)?)),
+        "p" => Ok(Some(d.table_root.as_dir().join_uri_encoded(&d.path_or_inline_dv)?)),
         other => Err(DlmError::Unsupported(format!(
             "Delta deletion vector storage type '{other}'"
         ))),
@@ -183,6 +192,21 @@ mod tests {
         assert_eq!(
             dv_file_url(&mk("p", "s3a://other/x.bin")).unwrap().unwrap().as_str(),
             "s3://other/x.bin"
+        );
+        // `p` paths are URI-encoded: decoded exactly once.
+        assert_eq!(
+            dv_file_url(&mk("p", "s3://other/my%20dir/a%2525b.bin"))
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "s3://other/my dir/a%25b.bin"
+        );
+        assert_eq!(
+            dv_file_url(&mk("p", "file:///data/my%20table/dv.bin"))
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "file:///data/my table/dv.bin"
         );
         assert_eq!(dv_file_url(&mk("i", "xxxxx")).unwrap(), None);
         assert!(dv_file_url(&mk("q", "x")).is_err());

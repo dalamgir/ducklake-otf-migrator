@@ -1,0 +1,12 @@
+{
+  "metadata-location": "s3://wh/analytics/events/metadata/00002-7f.metadata.json",
+  "metadata": {
+    "format-version": 2,
+    "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+    "location": "s3://wh/analytics/events",
+    "properties": {"write.format.default": "parquet", "owner": "etl"},
+    "current-schema-id": 0,
+    "schemas": [{"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": true, "type": "long"}]}]
+  },
+  "config": {"s3.access-key-id": "VENDED", "s3.secret-access-key": "VENDED"}
+}

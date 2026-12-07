@@ -3,7 +3,8 @@
 to one Parquet file, for comparing against what DuckDB reads from the migrated DuckLake table.
 
   /opt/dlm-venv/bin/python scripts/reference_reader.py --format iceberg|delta|hudi|hive|orc \
-      --location <url-or-path> [--metadata <metadata.json>] [--partitions <json>] --out <file.parquet>
+      --location <url-or-path> [--metadata <metadata.json>] [--partitions <json>] [--as-of <id>] \
+      --out <file.parquet>
 
 Readers (all apply deletes as part of the scan):
   iceberg  pyiceberg StaticTable (position deletes, DVs and equality deletes as far as the
@@ -18,6 +19,10 @@ Readers (all apply deletes as part of the scan):
            {"flavor": "hive", "fields": [{"name": "dt", "type": "date"}, ...]}
            or a list of fields. Types: string, int, bigint/long, smallint, tinyint, boolean,
            float, double, date, timestamp, decimal(p,s).
+
+--as-of <id> reads a historical state instead (time-travel validation): an Iceberg snapshot id
+(pyiceberg scan(snapshot_id=...), the table's schema as of that snapshot) or a Delta version
+(DeltaTable(version=...)). Other formats refuse it.
 
 Exit codes: 0 ok, 2 feature not supported by that reader (message starts with UNSUPPORTED),
 1 any other error. Large/view Arrow types are normalised to their plain counterparts
@@ -95,6 +100,14 @@ def read_iceberg(args) -> pa.Table:
 
     meta = find_iceberg_metadata(args.location, args.metadata)
     table = StaticTable.from_metadata(to_uri(meta) if local_path(meta) else meta)
+    if args.as_of is not None:
+        snapshot_id = int(args.as_of)
+        if table.metadata.snapshot_by_id(snapshot_id) is None:
+            raise ValueError(f"snapshot {snapshot_id} is not in {meta}")
+        try:
+            return table.scan(snapshot_id=snapshot_id).to_arrow()
+        except NotImplementedError as e:
+            raise Unsupported(f"pyiceberg: {e}") from e
     if table.metadata.current_snapshot_id is None:
         return table.schema().as_arrow().empty_table()
     try:
@@ -115,7 +128,10 @@ def read_delta(args) -> pa.Table:
     from deltalake import DeltaTable
 
     try:
-        dt = DeltaTable(to_uri(args.location))
+        if args.as_of is not None:
+            dt = DeltaTable(to_uri(args.location), version=int(args.as_of))
+        else:
+            dt = DeltaTable(to_uri(args.location))
         try:
             # The DataFusion engine handles deletion vectors and column mapping; the pyarrow
             # dataset path (to_pyarrow_table) refuses both.
@@ -140,7 +156,9 @@ def read_hudi(args) -> pa.Table:
 
     try:
         table = HudiTableBuilder.from_base_uri(to_uri(args.location)).build()
-        batches = table.read_snapshot()
+        # hudi 0.6 renamed read_snapshot() to read().
+        read = getattr(table, "read_snapshot", None) or table.read
+        batches = read()
     except Exception as e:  # noqa: BLE001
         if "unsupported" in str(e).lower() or "not supported" in str(e).lower():
             raise Unsupported(f"hudi-rs: {e}") from e
@@ -237,12 +255,16 @@ def main() -> int:
     ap.add_argument("--location", required=True)
     ap.add_argument("--metadata")
     ap.add_argument("--partitions")
+    ap.add_argument("--as-of", help="Iceberg snapshot id or Delta version to read instead of the latest state")
     ap.add_argument("--out", required=True)
     ap.add_argument("--keep-arrow-types", action="store_true")
     args = ap.parse_args()
     if args.metadata and args.format != "iceberg":
         print("--metadata only applies to --format iceberg", file=sys.stderr)
         return 1
+    if args.as_of is not None and args.format not in ("iceberg", "delta"):
+        print(f"UNSUPPORTED ({args.format}): --as-of applies to iceberg and delta only", file=sys.stderr)
+        return EXIT_UNSUPPORTED
     try:
         table = READERS[args.format](args)
     except Unsupported as e:

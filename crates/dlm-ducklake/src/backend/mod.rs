@@ -12,6 +12,7 @@
 
 pub mod postgres;
 pub mod sqlite;
+pub mod tls;
 
 use async_trait::async_trait;
 use dlm_model::{DlmError, Result};

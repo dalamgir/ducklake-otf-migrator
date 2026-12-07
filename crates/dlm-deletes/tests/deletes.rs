@@ -4,7 +4,7 @@ use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, StructArray};
 use arrow_schema::{DataType, Field, Fields, Schema};
 use bytes::Bytes;
 use dlm_deletes::{
-    DuckLakeDeleteWriter, delete_file_name, dv, materialize, resolve_position_files, split_position_file,
+    DropReason, DuckLakeDeleteWriter, delete_file_name, dv, materialize, resolve_position_files, split_position_file,
 };
 use dlm_model::DlmError;
 use dlm_model::ids::{ObjectUrl, TableIdent, TimestampMicros};
@@ -292,6 +292,7 @@ async fn resolve_rewrites_position_files_per_live_target() {
     assert_eq!(report.dropped.len(), 2);
     assert_eq!(report.dropped[0].target.as_str(), "s3://b/t/gone.parquet");
     assert_eq!(report.dropped[0].commit, "2");
+    assert_eq!(report.dropped[0].reason, DropReason::NotLive);
 
     let d = &t.commits[1].deletes;
     assert_eq!(d.len(), 3);
@@ -385,6 +386,107 @@ async fn resolve_follows_branches() {
     assert_eq!(t.commits[2].deletes.len(), 1);
     assert_eq!(r.dropped.len(), 1);
     assert_eq!(r.dropped[0].commit, "3");
+}
+
+/// The sequence-number rule: a position delete applies only to data files
+/// whose data sequence number is <= its own. `a.parquet` is removed and
+/// re-added at sequence 3; a multi-target delete file carried at sequence 2
+/// (as a rewrite that keeps data sequence numbers would) still deletes from
+/// `b.parquet` (sequence 1) but not from the re-added `a.parquet`.
+#[tokio::test]
+async fn resolve_applies_sequence_number_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::local();
+    let multi = url(&dir.path().join("multi.parquet"));
+    put(
+        &storage,
+        &multi,
+        iceberg_position_file(&[("s3://b/t/a.parquet", 1), ("s3://b/t/b.parquet", 4)], false),
+    )
+    .await;
+    let single = url(&dir.path().join("single.parquet"));
+    put(
+        &storage,
+        &single,
+        iceberg_position_file(&[("s3://b/t/a.parquet", 0)], false),
+    )
+    .await;
+    let seq = |key: &str, n: i64| DataFile {
+        sequence_number: Some(n),
+        ..data_file(key, 10)
+    };
+    let pf = |file: &ObjectUrl, n: u64, seq: i64, r: Option<&str>| DeleteChange::PositionFile {
+        file: file.clone(),
+        file_size: 0,
+        record_count: n,
+        sequence_number: seq,
+        referenced_data_file: r.map(|r| ObjectUrl::parse(r).unwrap()),
+    };
+    let mut t = source_table(vec![
+        commit(
+            "1",
+            None,
+            vec![seq("s3://b/t/a.parquet", 1), seq("s3://b/t/b.parquet", 1)],
+            vec![],
+            vec![],
+        ),
+        commit("2", Some("1"), vec![], vec!["s3://b/t/a.parquet"], vec![]),
+        // a.parquet comes back at sequence 3 with older deletes alongside.
+        commit(
+            "3",
+            Some("2"),
+            vec![seq("s3://b/t/a.parquet", 3)],
+            vec![],
+            vec![
+                pf(&multi, 2, 2, None),
+                pf(&single, 1, 2, Some("s3://b/t/a.parquet")),
+                // Same sequence number as the data file: applies.
+                pf(&single, 1, 3, Some("s3://b/t/a.parquet")),
+            ],
+        ),
+    ]);
+    let r = resolve_position_files(&storage, &mut t).await.unwrap();
+    let d = &t.commits[2].deletes;
+    assert_eq!(d.len(), 2, "{d:?}");
+    match &d[0] {
+        DeleteChange::Positions {
+            target,
+            source: PositionSource::Materialized(s),
+            cardinality: 1,
+        } => {
+            assert_eq!(target.as_str(), "s3://b/t/b.parquet");
+            assert_eq!(positions(s), [4]);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(
+        &d[1],
+        DeleteChange::Positions { target, source: PositionSource::IcebergPositionFile { .. }, cardinality: 1 }
+            if target.as_str() == "s3://b/t/a.parquet"
+    ));
+    assert_eq!(r.dropped_positions, 2);
+    assert_eq!(r.dropped.len(), 2);
+    for dropped in &r.dropped {
+        assert_eq!(dropped.target.as_str(), "s3://b/t/a.parquet");
+        assert_eq!(
+            dropped.reason,
+            DropReason::NewerDataFile {
+                data_sequence: 3,
+                delete_sequence: 2
+            }
+        );
+    }
+    // A file without a sequence number always matches.
+    let mut t = source_table(vec![commit(
+        "1",
+        None,
+        vec![data_file("s3://b/t/a.parquet", 10), data_file("s3://b/t/b.parquet", 10)],
+        vec![],
+        vec![pf(&multi, 2, 0, None)],
+    )]);
+    let r = resolve_position_files(&storage, &mut t).await.unwrap();
+    assert_eq!(t.commits[0].deletes.len(), 2);
+    assert!(r.dropped.is_empty());
 }
 
 // ---------------------------------------------------------------- Iceberg DVs
@@ -529,6 +631,21 @@ async fn delta_dv_table_with_dv_small() {
             .display()
     );
     let got = materialize(&storage, &delta_dv(&root, "p", &abs, Some(1), 36, 2), &t)
+        .await
+        .unwrap();
+    assert_eq!(positions(&got), [0, 9]);
+    // A `p` descriptor is URI-encoded: a copy under "my dv dir" is named
+    // ".../my%20dv%20dir/..." in the log and found by decoding once.
+    let dir = tempfile::tempdir().unwrap();
+    let spaced = dir.path().join("my dv dir");
+    std::fs::create_dir_all(&spaced).unwrap();
+    std::fs::copy(
+        root.join("deletion_vector_61d16c75-6994-46b7-a15b-8b538852e50e.bin"),
+        spaced.join("dv 1.bin"),
+    )
+    .unwrap();
+    let encoded = format!("file://{}/my%20dv%20dir/dv%201.bin", dir.path().display());
+    let got = materialize(&storage, &delta_dv(&root, "p", &encoded, Some(1), 36, 2), &t)
         .await
         .unwrap();
     assert_eq!(positions(&got), [0, 9]);
@@ -895,6 +1012,7 @@ async fn writer_output_reads_in_duckdb() {
         p = path.display()
     );
     let out = std::process::Command::new(bin)
+        .env_remove("AI_AGENT")
         .args(["-csv", "-c", &sql])
         .output()
         .unwrap();

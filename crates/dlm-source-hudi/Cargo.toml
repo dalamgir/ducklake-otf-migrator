@@ -4,9 +4,34 @@ description = "Hudi reader (hudi-rs)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+# hudi-core 0.6.0 needs Rust 1.94.1.
+rust-version = "1.94.1"
 publish = false
 
 [dependencies]
 dlm-model = { path = "../dlm-model" }
 dlm-storage = { path = "../dlm-storage" }
+dlm-parquet = { path = "../dlm-parquet" }
+hudi-core = { workspace = true }
+# Only to switch on lance's vendored protoc (see the root Cargo.toml); not used directly.
+lance-encoding = { workspace = true }
+lance-file = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+zip = { workspace = true }
+# End-to-end: plan, apply to a SQLite catalog, tier 3 parity.
+dlm-planner = { path = "../dlm-planner" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-validate = { path = "../dlm-validate" }
+async-trait = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

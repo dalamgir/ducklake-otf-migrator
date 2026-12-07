@@ -1,0 +1,1 @@
+{"privilege_assignments": [{"principal": "alice@example.com", "privileges": [{"privilege": "MODIFY", "inherited_from_name": null}]}]}

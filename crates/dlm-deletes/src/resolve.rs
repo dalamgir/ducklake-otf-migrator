@@ -25,14 +25,27 @@ pub struct ResolveReport {
     pub dropped: Vec<DroppedPositions>,
 }
 
-/// Positions dropped because the target data file isn't live in that commit.
-/// Iceberg allows deletes against files no longer live; they delete nothing.
+/// Positions dropped because they delete nothing in that commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DroppedPositions {
     pub commit: String,
     pub delete_file: ObjectUrl,
     pub target: ObjectUrl,
     pub positions: u64,
+    pub reason: DropReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    /// The target data file isn't live. Iceberg allows deletes against
+    /// files no longer live; they delete nothing.
+    NotLive,
+    /// The live file at that path has a newer data sequence number than the
+    /// delete file (a path removed and re-added later): a position delete
+    /// applies only to data files whose data sequence number is ≤ its own
+    /// (iceberg-rust `delete_file_index.rs` `get_deletes_for_data_file`,
+    /// `delete.sequence_number() >= data seq`).
+    NewerDataFile { data_sequence: i64, delete_sequence: i64 },
 }
 
 /// Rewrite every `PositionFile` change in `table` into
@@ -46,7 +59,10 @@ pub struct DroppedPositions {
 ///
 /// "Live" is the commit's state after its own adds and removes, replayed
 /// along parent links from an empty table. Positions for other targets are
-/// dropped and counted in the report.
+/// dropped and counted in the report, and so are positions whose live
+/// target has a data sequence number above the delete file's (the
+/// sequence-number rule; files without a sequence number, e.g. those in
+/// `base_live`, always match).
 pub async fn resolve_position_files(storage: &Storage, table: &mut SourceTable) -> Result<ResolveReport> {
     resolve_position_files_from(storage, table, std::iter::empty()).await
 }
@@ -59,7 +75,8 @@ pub async fn resolve_position_files_from(
     table: &mut SourceTable,
     base_live: impl IntoIterator<Item = ObjectUrl>,
 ) -> Result<ResolveReport> {
-    let base_live: HashSet<ObjectUrl> = base_live.into_iter().collect();
+    // Live data files with their data sequence numbers.
+    let base_live: HashMap<ObjectUrl, Option<i64>> = base_live.into_iter().map(|u| (u, None)).collect();
     let mut report = ResolveReport::default();
 
     // Pass 1: files that must be read.
@@ -110,7 +127,7 @@ pub async fn resolve_position_files_from(
             *children.entry(p.clone()).or_default() += 1;
         }
     }
-    let mut states: HashMap<String, HashSet<ObjectUrl>> = HashMap::new();
+    let mut states: HashMap<String, HashMap<ObjectUrl, Option<i64>>> = HashMap::new();
     for commit in table.commits.iter_mut() {
         let mut live = match commit.parent.as_ref().filter(|p| index.contains_key(*p)) {
             Some(p) => {
@@ -131,7 +148,7 @@ pub async fn resolve_position_files_from(
             None => base_live.clone(),
         };
         for f in &commit.files_added {
-            live.insert(f.key.clone());
+            live.insert(f.key.clone(), f.sequence_number);
         }
         for f in &commit.files_removed {
             live.remove(f);
@@ -144,15 +161,33 @@ pub async fn resolve_position_files_from(
                 file_size,
                 record_count,
                 referenced_data_file,
-                ..
+                sequence_number,
             } = d
             else {
                 out.push(d);
                 continue;
             };
+            // Why positions for `target` delete nothing, if they don't.
+            let blocked = |target: &ObjectUrl| match live.get(target) {
+                None => Some(DropReason::NotLive),
+                Some(Some(data_seq)) if *data_seq > sequence_number => Some(DropReason::NewerDataFile {
+                    data_sequence: *data_seq,
+                    delete_sequence: sequence_number,
+                }),
+                Some(_) => None,
+            };
             match referenced_data_file {
                 Some(target) => {
-                    if live.contains(&target) {
+                    if let Some(reason) = blocked(&target) {
+                        report.dropped_positions += record_count;
+                        report.dropped.push(DroppedPositions {
+                            commit: commit.source_id.clone(),
+                            delete_file: file,
+                            target,
+                            positions: record_count,
+                            reason,
+                        });
+                    } else {
                         report.files_single_target += 1;
                         out.push(DeleteChange::Positions {
                             target,
@@ -163,14 +198,6 @@ pub async fn resolve_position_files_from(
                             },
                             cardinality: record_count,
                         });
-                    } else {
-                        report.dropped_positions += record_count;
-                        report.dropped.push(DroppedPositions {
-                            commit: commit.source_id.clone(),
-                            delete_file: file,
-                            target,
-                            positions: record_count,
-                        });
                     }
                 }
                 None => {
@@ -178,19 +205,20 @@ pub async fn resolve_position_files_from(
                     let targets: &BTreeMap<_, _> = &s.targets;
                     for (target, set) in targets {
                         let n = set.0.len();
-                        if live.contains(target) {
-                            out.push(DeleteChange::Positions {
-                                target: target.clone(),
-                                source: PositionSource::Materialized(set.clone()),
-                                cardinality: n,
-                            });
-                        } else {
+                        if let Some(reason) = blocked(target) {
                             report.dropped_positions += n;
                             report.dropped.push(DroppedPositions {
                                 commit: commit.source_id.clone(),
                                 delete_file: file.clone(),
                                 target: target.clone(),
                                 positions: n,
+                                reason,
+                            });
+                        } else {
+                            out.push(DeleteChange::Positions {
+                                target: target.clone(),
+                                source: PositionSource::Materialized(set.clone()),
+                                cardinality: n,
                             });
                         }
                     }
@@ -206,7 +234,7 @@ pub async fn resolve_position_files_from(
         tracing::info!(
             dropped_positions = report.dropped_positions,
             targets = report.dropped.len(),
-            "position deletes against data files that are not live were dropped"
+            "position deletes against data files that are not live (or newer than the delete) were dropped"
         );
     }
     Ok(report)

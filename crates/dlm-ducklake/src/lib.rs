@@ -15,6 +15,7 @@ pub mod bootstrap;
 pub mod connection;
 pub mod ddl;
 pub mod encode;
+pub mod options;
 pub mod prepare;
 pub mod spec;
 
@@ -22,5 +23,6 @@ pub use apply::{AUTHOR, ApplyOptions, ApplyReport, CommittedSnapshot, SnapshotTi
 pub use backend::{BackendKind, CatalogBackend};
 pub use bootstrap::{DUCKDB_BIN_ENV, bootstrap_with_ddl, bootstrap_with_duckdb, duckdb_bin_from_env};
 pub use connection::{CatalogConfig, CatalogConnection, CatalogUrl};
+pub use options::{OptionOutcome, apply_catalog_options, parse_interval};
 pub use prepare::{CATALOG_INDEXES, catalog_usage, has_catalog_indexes, prepare_catalog, target_features};
 pub use spec::{CatalogTable, SpecAdapter, adapter_for, adapter_for_spec};

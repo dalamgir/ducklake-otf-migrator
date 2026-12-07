@@ -1,0 +1,10 @@
+{
+  "tables": [
+    {"name": "ice", "catalog_name": "main", "schema_name": "default", "table_type": "EXTERNAL",
+     "data_source_format": "ICEBERG", "storage_location": "s3://lake/uc/ice",
+     "properties": {"metadata_location": "s3://lake/uc/ice/metadata/v3.metadata.json"}},
+    {"name": "csv_raw", "catalog_name": "main", "schema_name": "default", "table_type": "EXTERNAL",
+     "data_source_format": "CSV", "storage_location": "s3://lake/uc/csv_raw", "columns": []},
+    {"name": "v", "catalog_name": "main", "schema_name": "default", "table_type": "VIEW"}
+  ]
+}

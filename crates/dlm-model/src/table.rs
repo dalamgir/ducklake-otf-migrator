@@ -392,17 +392,47 @@ pub struct DeltaDvDescriptor {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PositionSet(pub roaring::RoaringTreemap);
 
+// Serialised as `{"roaring": "<hex of the portable roaring format>"}`: a
+// map, not raw bytes, because `PositionSet` sits inside the internally
+// tagged `PositionSource::Materialized`, and serde can't serialise a tagged
+// newtype variant whose content is a byte array (plans holding materialised
+// deletes failed to serialise). Raw byte arrays are still accepted.
 impl Serialize for PositionSet {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
         let mut buf = Vec::with_capacity(self.0.serialized_size());
         self.0.serialize_into(&mut buf).map_err(serde::ser::Error::custom)?;
-        s.serialize_bytes(&buf)
+        let mut hex = String::with_capacity(buf.len() * 2);
+        for b in &buf {
+            hex.push_str(&format!("{b:02x}"));
+        }
+        let mut st = s.serialize_struct("PositionSet", 1)?;
+        st.serialize_field("roaring", &hex)?;
+        st.end()
     }
 }
 
 impl<'de> Deserialize<'de> for PositionSet {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let buf: Vec<u8> = Deserialize::deserialize(d)?;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Hex { roaring: String },
+            Bytes(Vec<u8>),
+        }
+        let buf = match Repr::deserialize(d)? {
+            Repr::Bytes(b) => b,
+            Repr::Hex { roaring } => {
+                if roaring.len() % 2 != 0 {
+                    return Err(serde::de::Error::custom("odd-length roaring hex"));
+                }
+                (0..roaring.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&roaring[i..i + 2], 16))
+                    .collect::<std::result::Result<Vec<u8>, _>>()
+                    .map_err(serde::de::Error::custom)?
+            }
+        };
         roaring::RoaringTreemap::deserialize_from(&buf[..])
             .map(PositionSet)
             .map_err(serde::de::Error::custom)
@@ -525,5 +555,15 @@ mod tests {
         let j = serde_json::to_string(&p).unwrap();
         let back: PositionSet = serde_json::from_str(&j).unwrap();
         assert_eq!(p, back);
+        // Inside the internally tagged enum (plans hold these).
+        let src = PositionSource::Materialized(p.clone());
+        let j = serde_json::to_string(&src).unwrap();
+        let back: PositionSource = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, src);
+        // Legacy raw-byte form still reads.
+        let mut raw = Vec::new();
+        p.0.serialize_into(&mut raw).unwrap();
+        let back: PositionSet = serde_json::from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        assert_eq!(back, p);
     }
 }

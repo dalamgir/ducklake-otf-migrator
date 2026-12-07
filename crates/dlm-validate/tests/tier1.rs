@@ -115,6 +115,7 @@ fn fixture() -> Fixture {
                 files_ended: vec![],
                 deletes: vec![],
                 deletes_cleared: vec![],
+                columns: None,
             }],
         },
         PlannedSnapshot {
@@ -136,6 +137,7 @@ fn fixture() -> Fixture {
                     target_record_count: 10,
                 }],
                 deletes_cleared: vec![],
+                columns: None,
             }],
         },
     ];
