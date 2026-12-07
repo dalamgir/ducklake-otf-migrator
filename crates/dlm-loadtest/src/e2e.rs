@@ -62,6 +62,7 @@ pub fn attach_sql(o: &Opts) -> String {
 /// Runs a script and returns each statement's `Run Time (s): real` in ms.
 pub fn run_timed(o: &Opts, script: &str) -> Result<(Vec<f64>, String)> {
     let mut child = Command::new(o.duckdb_bin)
+        .env_remove("AI_AGENT")
         // -unsigned: allows a locally built postgres_scanner in the preamble
         .args(["-no-agent", "-unsigned", "-batch"])
         .arg(":memory:")

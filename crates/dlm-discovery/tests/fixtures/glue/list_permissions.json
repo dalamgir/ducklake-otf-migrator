@@ -1,0 +1,13 @@
+{
+  "PrincipalResourcePermissions": [
+    {"Principal": {"DataLakePrincipalIdentifier": "arn:aws:iam::123456789012:role/analyst"},
+     "Resource": {"Table": {"CatalogId": "123456789012", "DatabaseName": "sales", "Name": "orders"}},
+     "Permissions": ["SELECT", "DESCRIBE"], "PermissionsWithGrantOption": ["SELECT"]},
+    {"Principal": {"DataLakePrincipalIdentifier": "arn:aws:iam::123456789012:role/etl"},
+     "Resource": {"Database": {"Name": "sales"}},
+     "Permissions": ["ALL"], "PermissionsWithGrantOption": []},
+    {"Principal": {"DataLakePrincipalIdentifier": "arn:aws:iam::123456789012:user/pii"},
+     "Resource": {"TableWithColumns": {"DatabaseName": "sales", "Name": "orders", "ColumnNames": ["id", "amount"]}},
+     "Permissions": ["SELECT"]}
+  ]
+}

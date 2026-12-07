@@ -10,3 +10,28 @@ publish = false
 [dependencies]
 dlm-model = { path = "../dlm-model" }
 dlm-storage = { path = "../dlm-storage" }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+crc32fast = { workspace = true }
+futures-util = { workspace = true }
+roaring = { workspace = true }
+uuid = { workspace = true }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+parquet = { workspace = true, features = ["arrow", "snap"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# W2-eqdel: the v2_equality_deletes fixture test runs the whole pipeline
+# (reader -> resolve -> plan -> apply -> tier 3).
+dlm-source-iceberg = { path = "../dlm-source-iceberg" }
+dlm-parquet = { path = "../dlm-parquet" }
+dlm-planner = { path = "../dlm-planner" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-validate = { path = "../dlm-validate" }
+tokio = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

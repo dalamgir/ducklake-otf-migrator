@@ -1,0 +1,2 @@
+{"commitInfo":{"timestamp":1700000002500,"inCommitTimestamp":1700000002000,"operation":"WRITE"}}
+{"add":{"path":"part-1.parquet","partitionValues":{},"size":1000,"modificationTime":1700000000000,"dataChange":true,"stats":"{\"numRecords\": 5, \"minValues\": {\"id\": 1, \"ts\": \"2024-01-01T00:00:00.000Z\"}, \"maxValues\": {\"id\": 3, \"ts\": \"2024-01-02T00:00:00.000-08:00\"}, \"nullCount\": {\"id\": 0, \"ts\": 1}}"}}

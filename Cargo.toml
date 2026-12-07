@@ -20,9 +20,77 @@ futures-util = "0.3"
 rand = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+async-trait = "0.1"
+roaring = "0.10"
+object_store = { version = "0.14", features = ["aws", "gcp", "azure"] }
+bytes = "1"
+url = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# S1 (storage, parquet footers): parquet 58 matches iceberg 0.11's `parquet = "^58.4"`.
+parquet = { version = "58.4", default-features = false }
+arrow-array = "58.4"
+arrow-schema = "58.4"
+# S4 (deletes): parquet/arrow 58.4 to match S1's choice (iceberg 0.11's `parquet = "^58.4"`);
+# crc32fast for Iceberg/Delta DV checksums (CRC-32 ISO-HDLC, as iceberg-rust uses).
+crc32fast = "1.5"
+# S3 (Iceberg reader): spec types only; bytes are fetched through dlm-storage.
+iceberg = { version = "0.11", default-features = false }
+flate2 = "1"
+# Stream S2 (dlm-ducklake catalog writer)
+# W2-fixups (dlm-ducklake Postgres TLS): rustls on aws-lc-rs, the provider object_store already
+# compiles; system roots via rustls-native-certs, Mozilla roots via webpki-roots.
+tokio-postgres-rustls = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "logging"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+# S5-validate: catalog invariant checks on SQLite catalogs
+rusqlite = { version = "0.43", features = ["bundled"] }
+# S6 (Delta reader): delta-kernel-rs 0.31.0 with arrow 60 / object_store 0.14 (same
+# object_store as dlm-storage). The default engine moved to its own crate in 0.31 and isn't on
+# crates.io yet, so both come from the v0.31.0 git tag.
+# Two arrow/parquet majors compile (58 for iceberg 0.11 / dlm-parquet / dlm-deletes / dlm-ducklake
+# tests, 60 here): kernel 0.31 offers only `arrow-59` (object_store 0.13) and `arrow-60`
+# (kernel/Cargo.toml), and iceberg 0.11 requires parquet ^58.4. Revisit when either moves.
+delta_kernel = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "internal-api"] }
+delta_kernel_default_engine = { git = "https://github.com/delta-io/delta-kernel-rs", tag = "v0.31.0", default-features = false, features = ["arrow-60", "rustls"] }
+
+# W2-cli (CLI config file)
+toml = "0.9"
+# W2-hive (Hive reader, discovery): Glue + Lake Formation through the AWS SDK, Iceberg REST and
+# Unity over reqwest 0.12 (object_store 0.14's major), HMS over a hand-written Thrift binary client
+# on the `thrift` protocol crate (0.23, already in the lock), wiremock for recorded-response tests.
+aws-config = { version = "1.8", features = ["behavior-version-latest"] }
+aws-sdk-glue = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-lakeformation = { version = "1", features = ["behavior-version-latest"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+thrift = { version = "0.23", default-features = false }
+wiremock = "0.6"
+# W2-hudi (Hudi reader): hudi-core 0.6.0 (crates.io; arrow/parquet 59, object_store 0.13, pulls
+# lance 13 + datafusion-common 54). Default features off: no RocksDB spill tier (reads only).
+# lance-encoding/lance-file run prost-build and need `protoc`; their `protoc` feature builds a
+# vendored one (protobuf-src), so no system protoc is required. 0.6.0 is the release the
+# `hudi` 0.6 Python reference reader matches; it plans renamed `.hoodie/.schema` tables
+# (main 0.7.0-dev refuses them outright, which would defeat id-based bindings).
+hudi-core = { version = "0.6.0", default-features = false }
+lance-encoding = { version = "13", default-features = false, features = ["protoc"] }
+lance-file = { version = "13", default-features = false, features = ["protoc"] }
+# Test-only: unpack hudi-rs's zipped fixture tables (same crate hudi-rs's test crate uses).
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [profile.release]
 debug = 1
+
+# Keep debug builds small: the workspace pulls in iceberg, delta-kernel, hudi
+# (DataFusion, Lance) and the AWS SDK, and full debuginfo for all of them fills
+# small CI and dev disks.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

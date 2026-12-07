@@ -12,10 +12,23 @@ architecture"). This repository follows its milestone plan; see
 
 ## Status
 
-Milestone 0 (scale envelope). The workspace skeleton exists and the catalog
-load test has run; see [docs/loadtest/RESULTS.md](docs/loadtest/RESULTS.md)
-for the envelope and the provisional planner caps. No source readers or
-catalog writer yet.
+Milestones 1 to 4 are built; milestone 5 (incremental sync, guard, cutover)
+is next. See [docs/milestones.md](docs/milestones.md).
+
+| Milestone | State | Evidence |
+|---|---|---|
+| M0, scale envelope | Done | [docs/loadtest/RESULTS.md](docs/loadtest/RESULTS.md) |
+| M1, writer + Iceberg, latest state | Gate passes | [docs/gates/M1.md](docs/gates/M1.md): every Iceberg fixture into SQLite and Postgres catalogs, parity against `iceberg_scan` and pyiceberg |
+| M2, Delta and Hive | Built | Delta and Hive readers, Glue/HMS/REST/Unity/prefix discovery, rewrite path; 7 of 8 Delta fixtures pass parity, the 8th can't be read by the reference reader |
+| M3, history and refs | Built | full/last/since/squash replay with tier 4 time-travel parity on spec 1.1 and 1.0 (`dlm-validate/tests/history_gate.rs`) |
+| M4, Hudi and equality deletes | Built | hudi-rs reader (COW and log-free MOR; MOR with logs refused), equality deletes resolved to positions |
+| M5, sync and guard | Not started | |
+
+The test toolchain (a DuckDB CLI with DuckLake, iceberg, postgres and sqlite
+scanners built from source; Spark-made fixtures; reference readers) is
+described in [scripts/fixtures/README.md](scripts/fixtures/README.md) and
+`scripts/build-duckdb-toolchain.sh`. Integration tests read `DLM_DUCKDB_BIN`,
+`DLM_TEST_PG`, `DLM_FIXTURES` and `DLM_REFERENCE_PYTHON`, and skip when unset.
 
 ## Layout
 
@@ -46,6 +59,8 @@ Source readers are cargo features of `dlm-cli` (`iceberg`, `delta`, `hudi`,
 ```sh
 cargo test --workspace
 cargo run -p dlm-cli -- caps      # the catalog caps the planner will enforce
+cargo run -p dlm-cli -- migrate --help
+scripts/m1-gate.sh                # the milestone 1 gate, writes docs/gates/M1.md
 ```
 
 The load test needs a Postgres it may write to; see

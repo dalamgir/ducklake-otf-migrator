@@ -7,5 +7,31 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 dlm-model = { path = "../dlm-model" }
+dlm-storage = { path = "../dlm-storage" }
+futures-util = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-postgres = { workspace = true }
+tracing = { workspace = true }
+roaring = { workspace = true }
+uuid = { workspace = true }
+
+
+[dev-dependencies]
+tokio = { workspace = true }
+# History gate tests (stream W2-history): the whole read -> plan -> apply ->
+# validate pipeline on the Spark fixtures.
+dlm-deletes = { path = "../dlm-deletes" }
+dlm-ducklake = { path = "../dlm-ducklake" }
+dlm-parquet = { path = "../dlm-parquet" }
+dlm-planner = { path = "../dlm-planner" }
+dlm-source-delta = { path = "../dlm-source-delta" }
+dlm-source-iceberg = { path = "../dlm-source-iceberg" }

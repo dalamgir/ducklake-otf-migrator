@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+name = "dlm_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ducklake-migrate"
 path = "src/main.rs"
@@ -20,8 +24,18 @@ hive = ["dep:dlm-source-hive"]
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
 dlm-model = { path = "../dlm-model" }
+dlm-storage = { path = "../dlm-storage" }
+dlm-parquet = { path = "../dlm-parquet" }
 dlm-planner = { path = "../dlm-planner" }
 dlm-ducklake = { path = "../dlm-ducklake" }
 dlm-ledger = { path = "../dlm-ledger" }
@@ -33,3 +47,10 @@ dlm-source-iceberg = { path = "../dlm-source-iceberg", optional = true }
 dlm-source-delta = { path = "../dlm-source-delta", optional = true }
 dlm-source-hudi = { path = "../dlm-source-hudi", optional = true }
 dlm-source-hive = { path = "../dlm-source-hive", optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio-postgres = { workspace = true }
+
+[lints]
+workspace = true
